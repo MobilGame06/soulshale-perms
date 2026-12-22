@@ -361,6 +361,13 @@ LuckPerms editor uploads are remembered in memory only (see [Sessions](#sessions
 - Temporary entries carry an absolute expiry time. A sweep every `expiry_check_seconds` removes
   expired entries and rebuilds the affected players. Until the next sweep an expired entry can
   still apply.
+- A small in-memory user index (name, primary group, parent groups, earliest expiry per user)
+  keeps periodic work off the disk. It is built once from the user files, by the first sweep or
+  the first `members`/name lookup, and then updated on every save, delete, import and rename.
+  The sweep reads only users whose earliest expiry has passed, so with many offline users it
+  reads no user file at all. The index costs roughly 100 to 200 bytes per user. Joining players
+  never wait for the build. Group `members`, group delete and rename, and name lookups use it
+  too. `/perms search` still reads every user file: it is a manual command.
 - Chat and the placeholders read the same per-player data as the permission provider.
 
 Modes for temporary entries, when the same key and context already exist:
@@ -419,6 +426,13 @@ that optional plugin.
   the groups provider. Prefixes and suffixes show only in the chat line, when `chat.enabled` is
   true. Other plugins can read them through the groups provider and the placeholders.
 - **Expired entries can apply until the next sweep.** The default sweep runs every 10 seconds.
+- **The user index trusts this plugin to be the only writer.** A user file edited by hand, or
+  by another server instance on the same folder, is not noticed until `/perms reload` (which
+  rebuilds the index from the files) or a restart. Until then `members`, group delete and
+  rename, name lookups and the expiry sweep work from the old data. A user file that cannot be
+  read when the index is built (corrupt files are set aside) is left out and reported in the
+  log; it joins the index when the plugin saves it or on the next reload. `/perms search`
+  reads every user file and can be slow with very many users.
 - **Backups are manual.** Nothing is backed up automatically. `general.backups` limits how many
   backups are kept, and the limit is applied after each manual backup.
 - **The LuckPerms editor is hosted.** `/perms editor` sends the data to the bytebin host

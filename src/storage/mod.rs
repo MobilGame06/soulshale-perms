@@ -47,6 +47,11 @@ pub trait Storage: Send + Sync {
     fn save_user(&self, user: &User) -> PermsResult<()>;
     fn delete_user(&self, uuid: u128) -> PermsResult<()>;
     fn list_users(&self) -> PermsResult<Vec<UserSummary>>;
+    /// The ids of all stored users. Stores that keep one file per user should override this
+    /// with a cheap directory listing: the default reads every user through `list_users`.
+    fn user_ids(&self) -> PermsResult<Vec<u128>> {
+        Ok(self.list_users()?.into_iter().map(|u| u.uuid).collect())
+    }
 
     /// A consistent copy of everything.
     fn export(&self) -> PermsResult<Bundle>;

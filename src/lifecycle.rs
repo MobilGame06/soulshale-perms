@@ -97,6 +97,9 @@ pub fn schedule_expiry(perms: &Perms) -> Result<()> {
                 Ok(count) => soulshale_plugin::info!("removed {count} expired permission node(s)"),
                 Err(error) => soulshale_plugin::warn!("the expiry sweep failed: {error}"),
             }
+            for warning in service.take_index_warnings() {
+                soulshale_plugin::warn!("{warning}");
+            }
             Ok(())
         },
     )?;

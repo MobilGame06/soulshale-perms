@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- Performance: the expiry sweep no longer reads every user file each time. An in-memory index of
+  small per-user records (earliest expiry, parent groups) is built once and kept current on every
+  change; the sweep loads only users that are due. Group members, group delete and rename, and
+  name lookups use the index too. `/perms reload` rebuilds it, which is how hand edits of user
+  files are picked up. The files on disk are unchanged.
+
 ### Added
 
 - Groups: create, delete, rename, clone, list and show groups, with weights, display names,

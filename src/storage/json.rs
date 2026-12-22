@@ -591,6 +591,19 @@ impl Storage for JsonStorage {
         remove_if_exists(&self.user_path(uuid))
     }
 
+    fn user_ids(&self) -> PermsResult<Vec<u128>> {
+        // File names only, no file is opened. Names that are not a 32-digit hex id are skipped.
+        let mut ids: Vec<u128> = self
+            .json_files("users")?
+            .into_iter()
+            .filter(|(stem, _)| stem.len() == 32 && stem.bytes().all(|b| b.is_ascii_hexdigit()))
+            .filter_map(|(stem, _)| u128::from_str_radix(&stem, 16).ok())
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        Ok(ids)
+    }
+
     fn list_users(&self) -> PermsResult<Vec<UserSummary>> {
         Ok(self
             .read_users()?

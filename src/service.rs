@@ -56,6 +56,10 @@ use crate::resolve::meta;
 use crate::storage::json::valid_name;
 use crate::storage::{Bundle, Storage, UserSummary};
 
+use self::index::UserIndex;
+
+mod index;
+
 /// A group or a user, as the target of an edit.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum HolderRef {
@@ -219,6 +223,13 @@ pub struct PermsService {
     listeners: Mutex<Vec<SharedListener>>,
     verbose_on: AtomicBool,
     verbose: Mutex<VerboseLog>,
+    /// Small per-user records so periodic work does not read every user file; see
+    /// [`index`]. Lock order: `state`, then `index` (never the other way round).
+    index: Mutex<UserIndex>,
+    /// Serializes index builds so that two callers do not both read every file.
+    build_lock: Mutex<()>,
+    /// Problems met while building the index (unreadable or corrupt user files).
+    index_warnings: Mutex<Vec<String>>,
 }
 
 impl PermsService {
@@ -245,6 +256,9 @@ impl PermsService {
             listeners: Mutex::new(Vec::new()),
             verbose_on: AtomicBool::new(false),
             verbose: Mutex::new(VerboseLog::default()),
+            index: Mutex::new(UserIndex::default()),
+            build_lock: Mutex::new(()),
+            index_warnings: Mutex::new(Vec::new()),
         })
     }
 
@@ -286,6 +300,7 @@ impl PermsService {
             if dirty {
                 self.storage.save_user(&user)?;
             }
+            self.idx().note(&user);
             let view = Arc::new(build_view(&st.groups, default, &user, ctx, now));
             st.online.insert(uuid, OnlineUser { user, view });
             Ok(((), vec![Change::User(uuid)]))
@@ -475,12 +490,22 @@ impl PermsService {
     }
 
     /// Users whose primary group or a (not yet expired) `group.<name>` node is `group`.
+    /// Answered from the user index: it reflects what this service saved since the index was
+    /// built, not hand edits of the user files (use `reload` after those).
     pub fn members_of(&self, group: &str) -> PermsResult<Vec<UserSummary>> {
         let group = norm_name("group", group)?;
         let now = self.now();
+        // Built before the state lock is taken: the first build reads every user file.
+        let indexed = self.ensure_index().is_ok();
         let st = self.read();
         if !st.groups.contains_key(&group) {
             return Err(not_found_group(&group));
+        }
+        if indexed {
+            let index = self.idx();
+            if index.is_built() {
+                return Ok(index.members(&group, now));
+            }
         }
         let users = self.all_users(&st.online)?;
         Ok(summaries(users.iter().filter(|u| {
@@ -504,6 +529,12 @@ impl PermsService {
     }
 
     pub fn find_user_by_name(&self, name: &str) -> PermsResult<Option<UserSummary>> {
+        if self.ensure_index().is_ok() {
+            let index = self.idx();
+            if index.is_built() {
+                return Ok(index.named(name).into_iter().next());
+            }
+        }
         let mut found: Vec<UserSummary> = self
             .storage
             .list_users()?
@@ -743,6 +774,7 @@ impl PermsService {
                 "the default group {name} cannot be deleted"
             )));
         }
+        let _ = self.ensure_index();
         self.mutate(|st| {
             let old = st
                 .groups
@@ -760,7 +792,7 @@ impl PermsService {
                     });
                 }
             }
-            for user in self.all_users(&st.online)? {
+            for user in self.users_referring_to(st, &name)? {
                 let mut updated = user.clone();
                 let mut changed = remove_parents_to(&mut updated.nodes, &name);
                 if updated.primary_group == name {
@@ -803,6 +835,7 @@ impl PermsService {
                 "the default group {from} cannot be renamed"
             )));
         }
+        let _ = self.ensure_index();
         self.mutate(|st| {
             let old = st
                 .groups
@@ -831,7 +864,7 @@ impl PermsService {
                     });
                 }
             }
-            for user in self.all_users(&st.online)? {
+            for user in self.users_referring_to(st, &from)? {
                 let mut updated = user.clone();
                 let mut changed = rewrite_parents(&mut updated.nodes, &from, &to);
                 if updated.primary_group == from {
@@ -1074,6 +1107,7 @@ impl PermsService {
                 return Err(not_found_user(uuid));
             }
             self.storage.delete_user(uuid)?;
+            self.idx().forget(uuid);
             if let Some(o) = st.online.get_mut(&uuid) {
                 // The player stays online with fresh defaults.
                 o.user = User::new(uuid, &o.user.name, &self.settings.default_group);
@@ -1087,7 +1121,12 @@ impl PermsService {
 
     /// Removes expired nodes from groups, online users and stored offline users. Returns how
     /// many nodes went. Called by the scheduler and on join.
+    ///
+    /// Expired nodes of offline users are found through the user index: only users whose
+    /// earliest expiry has passed are read, so a sweep with nothing due touches no user file.
+    /// The first call builds the index (one pass over the user files, outside the state lock).
     pub fn sweep_expired(&self) -> PermsResult<usize> {
+        let indexed = self.ensure_index();
         self.run(|st| {
             let now = self.now();
             let mut total = 0;
@@ -1131,6 +1170,7 @@ impl PermsService {
                         total += removed;
                         users_changed = true;
                         changes.push(Change::User(uuid));
+                        self.idx().note(&user);
                         if let Some(o) = st.online.get_mut(&uuid) {
                             o.user = user;
                         }
@@ -1141,23 +1181,25 @@ impl PermsService {
                 }
             }
 
-            match self.storage.list_users() {
-                Ok(list) => {
-                    for summary in list.iter().filter(|s| !st.online.contains_key(&s.uuid)) {
-                        match self.storage.load_user(summary.uuid) {
+            match indexed {
+                Ok(()) => {
+                    let due = self.idx().due(now);
+                    for uuid in due.into_iter().filter(|u| !st.online.contains_key(u)) {
+                        match self.storage.load_user(uuid) {
                             Ok(Some(mut user)) => {
                                 let removed = user.remove_expired(now);
-                                if removed == 0 {
-                                    continue;
-                                }
-                                match self.storage.save_user(&user) {
-                                    Ok(()) => total += removed,
-                                    Err(e) => {
-                                        first_error.get_or_insert(e);
+                                if removed > 0 {
+                                    match self.storage.save_user(&user) {
+                                        Ok(()) => total += removed,
+                                        Err(e) => {
+                                            first_error.get_or_insert(e);
+                                            continue;
+                                        }
                                     }
                                 }
+                                self.idx().note(&user);
                             }
-                            Ok(None) => {}
+                            Ok(None) => self.idx().forget(uuid),
                             Err(e) => {
                                 first_error.get_or_insert(e);
                             }
@@ -1183,8 +1225,12 @@ impl PermsService {
     }
 
     /// Reloads groups and tracks from storage (after an external edit) and rebuilds all views.
+    ///
+    /// Also drops the user index, which is rebuilt from the user files on next use: this is
+    /// how hand edits of user files get picked up.
     pub fn reload(&self) -> PermsResult<()> {
         self.mutate(|st| {
+            self.idx().invalidate();
             self.reload_state(st)?;
             Ok(((), vec![Change::Everyone]))
         })
@@ -1203,6 +1249,7 @@ impl PermsService {
                 bundle.groups.push(Group::new(default));
             }
             self.storage.import(&bundle)?;
+            self.idx().replace_with(bundle.users.iter());
             self.reload_state(st)?;
             Ok(((), vec![Change::Everyone]))
         })
@@ -1335,6 +1382,96 @@ impl PermsService {
         }
     }
 
+    fn idx(&self) -> MutexGuard<'_, UserIndex> {
+        self.index.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Problems met while building the user index (corrupt or unreadable user files);
+    /// drains the list. The service keeps working without those users in the index.
+    pub fn take_index_warnings(&self) -> Vec<String> {
+        std::mem::take(
+            &mut *self
+                .index_warnings
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        )
+    }
+
+    /// Builds the user index from storage when it does not exist. Must not be called with the
+    /// state lock held: the build reads every user file, one at a time, taking only the short
+    /// index lock for each, so joins and changes are not blocked while it runs.
+    fn ensure_index(&self) -> PermsResult<()> {
+        if self.idx().is_built() {
+            return Ok(());
+        }
+        let _build = self.build_lock.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            {
+                let mut index = self.idx();
+                if index.is_built() {
+                    return Ok(());
+                }
+                index.begin_build();
+            }
+            let ids = match self.storage.user_ids() {
+                Ok(ids) => ids,
+                Err(e) => {
+                    self.idx().abort_build();
+                    return Err(e);
+                }
+            };
+            for uuid in ids {
+                if self.idx().was_restarted() {
+                    break;
+                }
+                match self.storage.load_user(uuid) {
+                    Ok(Some(user)) => self.idx().add_loaded(&user),
+                    Ok(None) => self.index_warning(format!(
+                        "user {} could not be indexed: the file is missing or was set aside as corrupt",
+                        format_uuid(uuid)
+                    )),
+                    Err(e) => self.index_warning(format!(
+                        "user {} could not be indexed: {e}",
+                        format_uuid(uuid)
+                    )),
+                }
+            }
+            if self.idx().finish_build() {
+                return Ok(());
+            }
+        }
+    }
+
+    fn index_warning(&self, message: String) {
+        let mut list = self
+            .index_warnings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if list.len() < 100 {
+            list.push(message);
+        }
+    }
+
+    /// The stored users that reference `group` (primary group or any `group.<name>` node):
+    /// from the index when it exists, otherwise by reading every user.
+    fn users_referring_to(&self, st: &State, group: &str) -> PermsResult<Vec<User>> {
+        let ids = {
+            let index = self.idx();
+            index.is_built().then(|| index.referring_to(group))
+        };
+        let Some(ids) = ids else {
+            return self.all_users(&st.online);
+        };
+        let mut users = Vec::new();
+        for uuid in ids {
+            match st.online.get(&uuid) {
+                Some(o) => users.push(o.user.clone()),
+                None => users.extend(self.storage.load_user(uuid)?),
+            }
+        }
+        Ok(users)
+    }
+
     /// Every stored user; online users come from the cache.
     fn all_users(&self, online: &HashMap<u128, OnlineUser>) -> PermsResult<Vec<User>> {
         let mut users = Vec::new();
@@ -1422,6 +1559,7 @@ impl PermsService {
                 let (result, changed) = edit(&mut edited, &st.groups)?;
                 if let (true, Edited::User(new)) = (changed, edited) {
                     self.storage.save_user(&new)?;
+                    self.idx().note(&new);
                     if let Some(o) = st.online.get_mut(uuid) {
                         o.user = new;
                     }
@@ -1440,6 +1578,10 @@ impl PermsService {
                 for earlier in writes[..done].iter().rev() {
                     // Best effort: the original error is the one to report.
                     let _ = self.write_one(earlier, false);
+                }
+                // The undo is best effort: do not trust the index about these users.
+                if writes.iter().any(|w| matches!(w, Write::User { .. })) {
+                    self.idx().invalidate();
                 }
                 return Err(e);
             }
@@ -1485,11 +1627,15 @@ impl PermsService {
                         st.tracks.remove(&name);
                     }
                 },
-                Write::User { uuid, new, .. } => {
-                    if let (Some(user), Some(o)) = (new, st.online.get_mut(&uuid)) {
-                        o.user = user;
+                Write::User { uuid, new, .. } => match new {
+                    Some(user) => {
+                        self.idx().note(&user);
+                        if let Some(o) = st.online.get_mut(&uuid) {
+                            o.user = user;
+                        }
                     }
-                }
+                    None => self.idx().forget(uuid),
+                },
             }
         }
         self.rebuild_all(st);
@@ -1574,13 +1720,18 @@ fn summaries<'a>(users: impl Iterator<Item = &'a User>) -> Vec<UserSummary> {
             primary_group: u.primary_group.clone(),
         })
         .collect();
+    sort_summaries(&mut list);
+    list
+}
+
+/// Sorts by name (ignoring case), then UUID.
+fn sort_summaries(list: &mut [UserSummary]) {
     list.sort_by(|a, b| {
         a.name
             .to_ascii_lowercase()
             .cmp(&b.name.to_ascii_lowercase())
             .then(a.uuid.cmp(&b.uuid))
     });
-    list
 }
 
 /// Removes every `group.<name>` node (any value). Returns whether something went.
@@ -1848,6 +1999,9 @@ pub fn format_uuid(uuid: u128) -> String {
 
 #[cfg(test)]
 mod edge_tests;
+
+#[cfg(test)]
+mod index_tests;
 
 #[cfg(test)]
 mod tests {
