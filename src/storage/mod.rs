@@ -1,6 +1,6 @@
 //! Persistence behind a trait, so the logic can be tested with an in-memory store.
 //!
-//! Contract (the JSON implementation is task T1.5, the in-memory one is used by T2.1 tests):
+//! Rules:
 //! * every method is synchronous and may do file I/O: callers keep it off the permission
 //!   check path (checks read cached sets, see `resolve::effective`);
 //! * `load_*` of something that does not exist is `Ok(None)` or an empty list, never an error;
@@ -9,6 +9,7 @@
 
 pub mod backup;
 pub mod json;
+pub mod memory;
 
 use serde::{Deserialize, Serialize};
 
