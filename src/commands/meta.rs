@@ -1,5 +1,6 @@
 //! The `meta`, `prefix` and `suffix` subtrees shared by users and groups.
 
+use soulshale_plugin::Concurrent;
 use soulshale_plugin::Invocation;
 use soulshale_plugin::prelude::*;
 
@@ -17,7 +18,7 @@ use crate::state::Perms;
 // meta
 
 /// `meta set|unset|settemp|info`.
-pub fn meta_tree(kind: Kind) -> Command<Perms> {
+pub fn meta_tree(kind: Kind) -> Command<Perms, Concurrent> {
     container("meta", kind, "meta")
         .then(gated("set", kind, "meta.set").then(required_tail(
             key_argument(),
@@ -179,10 +180,10 @@ fn meta_info(perms: &Perms, inv: &Invocation<'_>, kind: Kind) -> Result<i32> {
 // prefix and suffix
 
 /// `prefix` or `suffix` with `add|set|remove <weight> ...`.
-pub fn chat_tree(kind: Kind, suffix: bool) -> Command<Perms> {
+pub fn chat_tree(kind: Kind, suffix: bool) -> Command<Perms, Concurrent> {
     let name = if suffix { "suffix" } else { "prefix" };
     let weight = || {
-        Command::<Perms>::argument(
+        Command::<Perms, Concurrent>::argument(
             "weight",
             ArgType::Integer {
                 min: None,
@@ -190,7 +191,7 @@ pub fn chat_tree(kind: Kind, suffix: bool) -> Command<Perms> {
             },
         )
     };
-    let text = || Command::<Perms>::argument("text", ArgType::GreedyString);
+    let text = || Command::<Perms, Concurrent>::argument("text", ArgType::GreedyString);
     container(name, kind, name)
         .then(gated("add", kind, &format!("{name}.add")).then(
             weight().then(text().executes(move |p, _, i| chat_write(p, i, kind, suffix, false))),

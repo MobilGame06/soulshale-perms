@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use soulshale_plugin::Concurrent;
 use soulshale_plugin::prelude::*;
 use soulshale_plugin::services::{
     GroupValue, GroupsProvider, Holder, ServicePriority, groups_changed, register_groups,
@@ -78,7 +79,7 @@ impl GroupsProvider for Groups {
 
 /// Registers the groups provider and the `perms` placeholders, and reports changes to
 /// listeners.
-pub fn register(_load: &mut Load<Perms>, service: Arc<PermsService>) -> Result<()> {
+pub fn register(_load: &mut Load<Perms, Concurrent>, service: Arc<PermsService>) -> Result<()> {
     register_groups(
         ServicePriority::Normal,
         Groups {

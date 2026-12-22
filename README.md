@@ -111,7 +111,7 @@ at most once. `<duration>` is a number with the units `s`, `m`, `h`, `d`, `w`, c
 | `/perms search <permission>` | users that hold this exact node |
 | `/perms check <user> <permission> [context]` | explains how a check is decided |
 | `/perms verbose on [user]`, `off`, `paste` | records live permission checks (all or one user) and shows them |
-| `/perms reload` | reads groups and tracks from storage again |
+| `/perms reload` | reads groups and tracks from storage again; when storage reported problems (for example unreadable files) the reply says so and lists up to 5 warnings, all of them are in the server log |
 | `/perms export [file]` | writes all data to `exports/<file>.json` |
 | `/perms import <file>` | replaces all data with `exports/<file>.json` |
 | `/perms backup` | writes `backups/backup-<unix seconds>.json` now |
@@ -227,6 +227,13 @@ default to operators only.
 | `soulshale-perms.info`, `soulshale-perms.reload` | `info`, `reload` |
 | `soulshale-perms.export`, `soulshale-perms.import`, `soulshale-perms.backup` | export, import, backup |
 | `soulshale-perms.editor`, `soulshale-perms.applyedits` | `editor` (upload) and `applyedits` (apply the saved changes) |
+
+### Security: privilege escalation
+
+Anyone who may use `user permission set`, `group permission set`, the parent commands
+(`user|group parent add|set|addtemp`), `user promote`, `import` or `applyedits` can give
+themselves `*` and with it every permission. Grant these nodes only to fully trusted staff. A
+configurable limit on what a sender may grant is planned.
 
 ## Configuration
 

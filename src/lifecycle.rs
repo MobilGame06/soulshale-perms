@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use soulshale_plugin::Concurrent;
 use soulshale_plugin::prelude::*;
 use soulshale_plugin::{ErrorCode, Owner, scheduler, update};
 
@@ -21,7 +22,7 @@ fn context_of(perms: &Perms) -> ContextSet {
     }
 }
 
-pub fn register(load: &mut Load<Perms>) -> Result<()> {
+pub fn register(load: &mut Load<Perms, Concurrent>) -> Result<()> {
     load.on::<event::PlayerJoin>().handle(|perms, _, e| {
         let context = context_of(perms);
         if let Err(error) = perms
@@ -98,6 +99,10 @@ pub fn schedule_expiry(perms: &Perms) -> Result<()> {
                 Err(error) => soulshale_plugin::warn!("the expiry sweep failed: {error}"),
             }
             for warning in service.take_index_warnings() {
+                soulshale_plugin::warn!("{warning}");
+            }
+            // Failed deferred user writes and other storage warnings.
+            for warning in service.take_warnings() {
                 soulshale_plugin::warn!("{warning}");
             }
             Ok(())

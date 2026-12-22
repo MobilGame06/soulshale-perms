@@ -44,7 +44,7 @@
 //!   with the same key and context exists.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::error::{PermsError, PermsResult};
@@ -54,7 +54,7 @@ use crate::resolve::effective::{EffectiveSet, visible_path};
 use crate::resolve::inheritance::{GroupIndex, ResolvedNode, flatten, would_cycle};
 use crate::resolve::meta;
 use crate::storage::json::valid_name;
-use crate::storage::{Bundle, Storage, UserSummary};
+use crate::storage::{Bundle, ItemKind, Storage, UserSummary};
 
 use self::index::UserIndex;
 
@@ -196,6 +196,36 @@ impl Edited {
     }
 }
 
+/// Ordering and retry state of the file writes of one user; see [`PermsService::user_slots`].
+#[derive(Default)]
+struct UserSlot {
+    /// The newest user value that was staged by a deferred write and is not yet known to be
+    /// on disk (still waiting, or the write failed): offline loads and the next join use it
+    /// instead of the older file.
+    pending: Mutex<Option<(u64, User)>>,
+    /// The sequence number of the newest write that reached the storage. The mutex is also
+    /// the write mutex of this user: the storage call runs with it held, never with the
+    /// state lock held for deferred writes.
+    last: Mutex<u64>,
+}
+
+/// What to do with a user file.
+#[derive(Clone, Copy)]
+enum UserOp<'a> {
+    Save(&'a User),
+    Delete,
+}
+
+/// The most warnings the service keeps until they are drained.
+const MAX_WARNINGS: usize = 200;
+
+/// Groups and tracks as loaded, with everything worth telling the operator.
+struct Loaded {
+    groups: GroupIndex,
+    tracks: BTreeMap<String, Track>,
+    warnings: Vec<String>,
+}
+
 /// One storage write of a multi-holder mutation, with the value to restore on failure.
 enum Write {
     Group {
@@ -230,6 +260,15 @@ pub struct PermsService {
     build_lock: Mutex<()>,
     /// Problems met while building the index (unreadable or corrupt user files).
     index_warnings: Mutex<Vec<String>>,
+    /// Storage problems (corrupt files set aside, failed deferred writes) until
+    /// [`PermsService::take_warnings`] drains them.
+    warnings: Mutex<Vec<String>>,
+    /// Per-user write ordering. Sequence numbers are handed out while the state lock is held,
+    /// so they follow the order of the in-memory changes; the file write happens in sequence
+    /// order per user and an older value never overwrites a newer one. Only the short map lock
+    /// is global; the IO runs under the user's own mutex.
+    user_slots: Mutex<HashMap<u128, Arc<UserSlot>>>,
+    write_seq: AtomicU64,
 }
 
 impl PermsService {
@@ -243,7 +282,11 @@ impl PermsService {
             server: settings.server,
             default_group: norm_name("default group", &settings.default_group)?,
         };
-        let (groups, tracks) = load_groups_and_tracks(storage.as_ref(), &settings.default_group)?;
+        let Loaded {
+            groups,
+            tracks,
+            warnings,
+        } = load_groups_and_tracks(storage.as_ref(), &settings.default_group, None)?;
         Ok(Self {
             storage,
             settings,
@@ -259,6 +302,9 @@ impl PermsService {
             index: Mutex::new(UserIndex::default()),
             build_lock: Mutex::new(()),
             index_warnings: Mutex::new(Vec::new()),
+            warnings: Mutex::new(warnings),
+            user_slots: Mutex::new(HashMap::new()),
+            write_seq: AtomicU64::new(0),
         })
     }
 
@@ -277,14 +323,23 @@ impl PermsService {
     // --- online players -------------------------------------------------------------------
 
     /// A player joined: loads or creates its user (updating the stored name), builds its view.
+    ///
+    /// The state is updated and the view built under the state lock; the user file is written
+    /// after the lock is released (see [`UserSlot`]). A failed write is reported through
+    /// [`Self::take_warnings`], the player is online regardless, and the value is kept as
+    /// pending so the next change or join of that user writes it again.
     pub fn player_joined(&self, uuid: u128, name: &str, context: ContextSet) -> PermsResult<()> {
         let ctx = self.view_context(&context);
-        self.mutate(|st| {
+        let staged = self.mutate(|st| {
             let now = self.now();
             let default = &self.settings.default_group;
-            let (mut user, mut dirty) = match self.storage.load_user(uuid)? {
-                Some(user) => (user, false),
-                None => (User::new(uuid, name, default), true),
+            let (mut user, mut dirty) = match self.pending_user(uuid) {
+                // An earlier write has not (successfully) reached the disk: write it again.
+                Some(user) => (user, true),
+                None => match self.storage.load_user(uuid)? {
+                    Some(user) => (user, false),
+                    None => (User::new(uuid, name, default), true),
+                },
             };
             if !name.is_empty() && user.name != name {
                 user.name = name.to_owned();
@@ -297,14 +352,17 @@ impl PermsService {
             if user.remove_expired(now) > 0 {
                 dirty = true;
             }
-            if dirty {
-                self.storage.save_user(&user)?;
-            }
+            let staged = dirty.then(|| (self.stage_user_write(&user), user.clone()));
             self.idx().note(&user);
             let view = Arc::new(build_view(&st.groups, default, &user, ctx, now));
             st.online.insert(uuid, OnlineUser { user, view });
-            Ok(((), vec![Change::User(uuid)]))
-        })
+            Ok((staged, vec![Change::User(uuid)]))
+        })?;
+        if let Some((seq, user)) = staged {
+            // Failure is already recorded as a warning inside.
+            let _ = self.write_user_seq(uuid, seq, UserOp::Save(&user), true);
+        }
+        Ok(())
     }
 
     /// A player left: drops its view and cached user.
@@ -1103,10 +1161,10 @@ impl PermsService {
     pub fn delete_user(&self, uuid: u128) -> PermsResult<()> {
         self.mutate(|st| {
             let online = st.online.contains_key(&uuid);
-            if !online && self.storage.load_user(uuid)?.is_none() {
+            if !online && self.stored_user(uuid)?.is_none() {
                 return Err(not_found_user(uuid));
             }
-            self.storage.delete_user(uuid)?;
+            self.delete_user_now(uuid)?;
             self.idx().forget(uuid);
             if let Some(o) = st.online.get_mut(&uuid) {
                 // The player stays online with fresh defaults.
@@ -1165,7 +1223,7 @@ impl PermsService {
                 }
             }
             for (uuid, user, removed) in stale_users {
-                match self.storage.save_user(&user) {
+                match self.save_user_now(&user) {
                     Ok(()) => {
                         total += removed;
                         users_changed = true;
@@ -1185,11 +1243,11 @@ impl PermsService {
                 Ok(()) => {
                     let due = self.idx().due(now);
                     for uuid in due.into_iter().filter(|u| !st.online.contains_key(u)) {
-                        match self.storage.load_user(uuid) {
+                        match self.stored_user(uuid) {
                             Ok(Some(mut user)) => {
                                 let removed = user.remove_expired(now);
                                 if removed > 0 {
-                                    match self.storage.save_user(&user) {
+                                    match self.save_user_now(&user) {
                                         Ok(()) => total += removed,
                                         Err(e) => {
                                             first_error.get_or_insert(e);
@@ -1231,7 +1289,7 @@ impl PermsService {
     pub fn reload(&self) -> PermsResult<()> {
         self.mutate(|st| {
             self.idx().invalidate();
-            self.reload_state(st)?;
+            self.reload_state(st, true)?;
             Ok(((), vec![Change::Everyone]))
         })
     }
@@ -1254,7 +1312,7 @@ impl PermsService {
                 return Err(e);
             }
             self.idx().replace_with(bundle.users.iter());
-            self.reload_state(st)?;
+            self.reload_state(st, false)?;
             Ok(((), vec![Change::Everyone]))
         })
     }
@@ -1382,12 +1440,141 @@ impl PermsService {
         let cached = self.read().online.get(&uuid).map(|o| o.user.clone());
         match cached {
             Some(user) => Ok(Some(user)),
-            None => self.storage.load_user(uuid),
+            None => self.stored_user(uuid),
         }
     }
 
     fn idx(&self) -> MutexGuard<'_, UserIndex> {
         self.index.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Storage problems met so far, oldest first; drains the list. Includes the corrupt
+    /// group, track and user files the storage set aside (also those found inside `new` and
+    /// `reload`, which are kept until drained) and deferred user writes that failed. A file
+    /// that was set aside is reported once, when it happens, not on every later reload.
+    pub fn take_warnings(&self) -> Vec<String> {
+        let drained = self.storage.drain_warnings();
+        self.add_warnings(drained.into_iter().map(|w| w.message).collect());
+        std::mem::take(&mut *self.warnings.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    fn add_warnings(&self, messages: Vec<String>) {
+        let mut list = self.warnings.lock().unwrap_or_else(|e| e.into_inner());
+        for message in messages {
+            if list.len() < MAX_WARNINGS {
+                list.push(message);
+            }
+        }
+    }
+
+    fn user_slot(&self, uuid: u128) -> Arc<UserSlot> {
+        let mut map = self.user_slots.lock().unwrap_or_else(|e| e.into_inner());
+        Arc::clone(map.entry(uuid).or_default())
+    }
+
+    /// The staged user value that is not yet confirmed on disk, if any.
+    fn pending_user(&self, uuid: u128) -> Option<User> {
+        let slot = {
+            let map = self.user_slots.lock().unwrap_or_else(|e| e.into_inner());
+            map.get(&uuid).map(Arc::clone)?
+        };
+        let pending = slot.pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.as_ref().map(|(_, user)| user.clone())
+    }
+
+    /// The stored user: a value still waiting for its deferred write wins over the file.
+    fn stored_user(&self, uuid: u128) -> PermsResult<Option<User>> {
+        match self.pending_user(uuid) {
+            Some(user) => Ok(Some(user)),
+            None => self.storage.load_user(uuid),
+        }
+    }
+
+    /// Takes the next write sequence number. Call with the state lock held, so that the
+    /// numbers of one user follow the order of its in-memory changes.
+    fn next_seq(&self) -> u64 {
+        self.write_seq.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Registers `user` as the pending value of its file and returns the write's sequence
+    /// number. Call with the state lock held; write it with [`Self::write_user_seq`] after
+    /// releasing the lock.
+    fn stage_user_write(&self, user: &User) -> u64 {
+        let seq = self.next_seq();
+        let slot = self.user_slot(user.uuid);
+        *slot.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some((seq, user.clone()));
+        seq
+    }
+
+    /// Writes (or deletes) a user file now; for callers that report the failure to their
+    /// caller and run under the state lock.
+    fn save_user_now(&self, user: &User) -> PermsResult<()> {
+        let seq = self.next_seq();
+        self.write_user_seq(user.uuid, seq, UserOp::Save(user), false)
+    }
+
+    fn delete_user_now(&self, uuid: u128) -> PermsResult<()> {
+        let seq = self.next_seq();
+        self.write_user_seq(uuid, seq, UserOp::Delete, false)
+    }
+
+    /// Performs one user file operation in sequence order: when a newer write of the same
+    /// user already reached the storage, this older one is skipped (every write carries the
+    /// complete user, so nothing is lost). With `deferred`, a failure is recorded as a
+    /// warning and the value stays pending for the next write.
+    fn write_user_seq(
+        &self,
+        uuid: u128,
+        seq: u64,
+        op: UserOp<'_>,
+        deferred: bool,
+    ) -> PermsResult<()> {
+        let slot = self.user_slot(uuid);
+        let mut last = slot.last.lock().unwrap_or_else(|e| e.into_inner());
+        if *last > seq {
+            return Ok(());
+        }
+        let result = match op {
+            UserOp::Save(user) => self.storage.save_user(user),
+            UserOp::Delete => self.storage.delete_user(uuid),
+        };
+        match result {
+            Ok(()) => {
+                *last = seq;
+                drop(last);
+                {
+                    let mut pending = slot.pending.lock().unwrap_or_else(|e| e.into_inner());
+                    if pending.as_ref().is_some_and(|(s, _)| *s <= seq) {
+                        *pending = None;
+                    }
+                }
+                self.prune_slot(uuid, &slot);
+                Ok(())
+            }
+            Err(e) => {
+                if deferred {
+                    self.add_warnings(vec![format!(
+                        "user {}: could not save the user file ({e}); the change is kept in memory and is written again on the next change or join",
+                        format_uuid(uuid)
+                    )]);
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Drops the slot of a user when nobody uses it and nothing is pending.
+    fn prune_slot(&self, uuid: u128, slot: &Arc<UserSlot>) {
+        let mut map = self.user_slots.lock().unwrap_or_else(|e| e.into_inner());
+        let idle = Arc::strong_count(slot) == 2
+            && slot
+                .pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_none();
+        if idle {
+            map.remove(&uuid);
+        }
     }
 
     /// Problems met while building the user index (corrupt or unreadable user files);
@@ -1428,7 +1615,7 @@ impl PermsService {
                 if self.idx().was_restarted() {
                     break;
                 }
-                match self.storage.load_user(uuid) {
+                match self.stored_user(uuid) {
                     Ok(Some(user)) => self.idx().add_loaded(&user),
                     Ok(None) => self.index_warning(format!(
                         "user {} could not be indexed: the file is missing or was set aside as corrupt",
@@ -1473,7 +1660,7 @@ impl PermsService {
         for uuid in ids {
             match st.online.get(&uuid) {
                 Some(o) => users.push(o.user.clone()),
-                None => users.extend(self.storage.load_user(uuid)?),
+                None => users.extend(self.stored_user(uuid)?),
             }
         }
         Ok(users)
@@ -1486,7 +1673,7 @@ impl PermsService {
             match online.get(&summary.uuid) {
                 Some(o) => users.push(o.user.clone()),
                 None => {
-                    if let Some(user) = self.storage.load_user(summary.uuid)? {
+                    if let Some(user) = self.stored_user(summary.uuid)? {
                         users.push(user);
                     }
                 }
@@ -1565,7 +1752,7 @@ impl PermsService {
                 let mut edited = Edited::User(old);
                 let (result, changed) = edit(&mut edited, &st.groups)?;
                 if let (true, Edited::User(new)) = (changed, edited) {
-                    self.storage.save_user(&new)?;
+                    self.save_user_now(&new)?;
                     self.idx().note(&new);
                     if let Some(o) = st.online.get_mut(uuid) {
                         o.user = new;
@@ -1608,8 +1795,8 @@ impl PermsService {
                 None => self.storage.delete_track(name),
             },
             Write::User { uuid, old, new } => match if forward { new } else { old } {
-                Some(user) => self.storage.save_user(user),
-                None => self.storage.delete_user(*uuid),
+                Some(user) => self.save_user_now(user),
+                None => self.delete_user_now(*uuid),
             },
         }
     }
@@ -1648,14 +1835,21 @@ impl PermsService {
         self.rebuild_all(st);
     }
 
-    /// Replaces groups, tracks and the cached online users with what storage holds.
-    fn reload_state(&self, st: &mut State) -> PermsResult<()> {
-        let (groups, tracks) =
-            load_groups_and_tracks(self.storage.as_ref(), &self.settings.default_group)?;
+    /// Replaces groups, tracks and the cached online users with what storage holds. With
+    /// `keep_previous`, a group or track whose file was found corrupt keeps its in-memory
+    /// version (and is written back); an import passes `false`.
+    fn reload_state(&self, st: &mut State, keep_previous: bool) -> PermsResult<()> {
+        let prev = keep_previous.then_some((&st.groups, &st.tracks));
+        let Loaded {
+            groups,
+            tracks,
+            warnings,
+        } = load_groups_and_tracks(self.storage.as_ref(), &self.settings.default_group, prev)?;
+        self.add_warnings(warnings);
         let mut users = Vec::new();
         for (uuid, online) in &st.online {
             // A user the store no longer knows (replaced data) is back to the defaults.
-            let user = self.storage.load_user(*uuid)?.unwrap_or_else(|| {
+            let user = self.stored_user(*uuid)?.unwrap_or_else(|| {
                 User::new(*uuid, &online.user.name, &self.settings.default_group)
             });
             users.push(user);
@@ -1673,26 +1867,95 @@ impl PermsService {
 }
 
 /// Loads groups and tracks and makes sure the default group exists.
+///
+/// Corrupt files are set aside by the storage and reported by `drain_warnings`. With `prev`
+/// (a reload), a group or track whose file was set aside keeps its previous in-memory version
+/// and is written back, so a bad edit never empties a group. Without it (first load), a
+/// corrupt `default` group becomes a new empty one, loudly reported: the nodes stay in the
+/// set-aside file, never deleted. A quarantine is reported once, when it happens.
 fn load_groups_and_tracks(
     storage: &dyn Storage,
     default: &str,
-) -> PermsResult<(GroupIndex, BTreeMap<String, Track>)> {
+    prev: Option<(&GroupIndex, &BTreeMap<String, Track>)>,
+) -> PermsResult<Loaded> {
+    // Problems of earlier reads are not part of the decision below, but must not be lost.
+    let mut warnings: Vec<String> = storage
+        .drain_warnings()
+        .into_iter()
+        .map(|w| w.message)
+        .collect();
     let mut groups: GroupIndex = storage
         .load_groups()?
         .into_iter()
         .map(|g| (g.name.clone(), g))
         .collect();
+    let mut tracks: BTreeMap<String, Track> = storage
+        .load_tracks()?
+        .into_iter()
+        .map(|t| (t.name.clone(), t))
+        .collect();
+    let mut restore_groups = Vec::new();
+    let mut restore_tracks = Vec::new();
+    for event in storage.drain_warnings() {
+        warnings.push(event.message);
+        match event.quarantined {
+            Some((ItemKind::Group, name)) if !groups.contains_key(&name) => {
+                if let Some(old) = prev.and_then(|(g, _)| g.get(&name)) {
+                    groups.insert(name.clone(), old.clone());
+                    restore_groups.push(name.clone());
+                    warnings.push(format!(
+                        "group {name}: its file was corrupt and was set aside; keeping the previous version in memory and writing it back (the set-aside file is kept)"
+                    ));
+                } else if name == default {
+                    warnings.push(format!(
+                        "group {name}: its file was corrupt and was set aside, so an EMPTY {default} group was created: its nodes (including deny nodes) are NOT active. They are still in the set-aside file next to it (<name>.json.corrupt-<seconds>): repair it, copy it back to {name}.json and run /perms reload"
+                    ));
+                } else {
+                    warnings.push(format!(
+                        "group {name}: its file was corrupt and was set aside, the group is not loaded; its nodes are still in the set-aside file"
+                    ));
+                }
+            }
+            Some((ItemKind::Track, name)) if !tracks.contains_key(&name) => {
+                if let Some(old) = prev.and_then(|(_, t)| t.get(&name)) {
+                    tracks.insert(name.clone(), old.clone());
+                    restore_tracks.push(name.clone());
+                    warnings.push(format!(
+                        "track {name}: its file was corrupt and was set aside; keeping the previous version in memory and writing it back (the set-aside file is kept)"
+                    ));
+                } else {
+                    warnings.push(format!(
+                        "track {name}: its file was corrupt and was set aside, the track is not loaded"
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    for name in restore_groups {
+        if let Some(group) = groups.get(&name)
+            && let Err(e) = storage.save_group(group)
+        {
+            warnings.push(format!("group {name}: could not write it back: {e}"));
+        }
+    }
+    for name in restore_tracks {
+        if let Some(track) = tracks.get(&name)
+            && let Err(e) = storage.save_track(track)
+        {
+            warnings.push(format!("track {name}: could not write it back: {e}"));
+        }
+    }
     if !groups.contains_key(default) {
         let group = Group::new(default);
         storage.save_group(&group)?;
         groups.insert(group.name.clone(), group);
     }
-    let tracks = storage
-        .load_tracks()?
-        .into_iter()
-        .map(|t| (t.name.clone(), t))
-        .collect();
-    Ok((groups, tracks))
+    Ok(Loaded {
+        groups,
+        tracks,
+        warnings,
+    })
 }
 
 /// Lower-cases a group or track name and validates it.
@@ -2009,6 +2272,9 @@ mod edge_tests;
 
 #[cfg(test)]
 mod index_tests;
+
+#[cfg(test)]
+mod write_tests;
 
 #[cfg(test)]
 mod tests {

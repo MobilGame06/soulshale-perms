@@ -34,6 +34,24 @@ pub struct Bundle {
     pub users: Vec<User>,
 }
 
+/// What kind of stored item a [`StorageWarning`] is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemKind {
+    Group,
+    Track,
+    User,
+}
+
+/// A problem a store met while reading, with the item it concerns when that is known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StorageWarning {
+    /// The text for the operator.
+    pub message: String,
+    /// Set when a corrupt file of this item was set aside (quarantined): the item is then
+    /// missing from what the store returned, although it existed a moment ago.
+    pub quarantined: Option<(ItemKind, String)>,
+}
+
 pub trait Storage: Send + Sync {
     fn load_groups(&self) -> PermsResult<Vec<Group>>;
     fn save_group(&self, group: &Group) -> PermsResult<()>;
@@ -51,6 +69,12 @@ pub trait Storage: Send + Sync {
     /// with a cheap directory listing: the default reads every user through `list_users`.
     fn user_ids(&self) -> PermsResult<Vec<u128>> {
         Ok(self.list_users()?.into_iter().map(|u| u.uuid).collect())
+    }
+
+    /// Returns and clears the problems collected while reading (corrupt files that were set
+    /// aside). Stores that cannot have such problems keep the default, which reports nothing.
+    fn drain_warnings(&self) -> Vec<StorageWarning> {
+        Vec::new()
     }
 
     /// A consistent copy of everything.

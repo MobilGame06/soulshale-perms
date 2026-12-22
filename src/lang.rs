@@ -12,6 +12,7 @@
 
 use std::collections::HashMap;
 
+use soulshale_plugin::Concurrent;
 use soulshale_plugin::prelude::*;
 
 use crate::state::{Perms, lock, uuid_to_u128};
@@ -220,6 +221,12 @@ messages! {
     }
     PluginInfoVerbose { "~<gray>Verbose logging: <white>{0}", "~<gray>Verbose-Protokoll: <white>{0}" }
     Reloaded { "<green>Reloaded {0} groups and {1} tracks from storage.", "<green>{0} Gruppen und {1} Stufenleitern neu geladen." }
+    ReloadedWithWarnings {
+        "<yellow>Reloaded {0} groups and {1} tracks, but storage reported {2} warning(s). Some data may be missing or ignored:{3}",
+        "<yellow>{0} Gruppen und {1} Stufenleitern neu geladen, aber der Speicher meldete {2} Warnung(en). Manche Daten fehlen oder wurden ignoriert:{3}",
+    }
+    WarningLine { "~\n<gray>- <yellow>{0}", "~\n<gray>- <yellow>{0}" }
+    WarningsMore { "~\n<gray>... and {0} more (see the server log)", "~\n<gray>... und {0} weitere (siehe Serverprotokoll)" }
     Exported { "<green>Exported to <white>{0}<green>.", "<green>Exportiert nach <white>{0}<green>." }
     ExportedOverwrote {
         "<green>Exported to <white>{0}<green>. An existing file with that name was overwritten.",
@@ -347,7 +354,7 @@ pub fn lang_of(perms: &Perms, player: Uuid) -> Lang {
 }
 
 /// Tracks the client language of every player.
-pub fn register(load: &mut Load<Perms>) -> Result<()> {
+pub fn register(load: &mut Load<Perms, Concurrent>) -> Result<()> {
     load.on::<event::PlayerLocaleChange>()
         .handle(|perms, _, e| {
             let lang = Lang::from_locale(e.locale());

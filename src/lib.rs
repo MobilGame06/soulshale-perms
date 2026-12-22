@@ -29,14 +29,15 @@ mod text;
 use std::sync::Arc;
 
 use soulshale_plugin::prelude::*;
+use soulshale_plugin::{Concurrent, ConcurrentPlugin};
 
 use crate::service::PermsService;
 use crate::settings::Settings;
 use crate::state::Perms;
 use crate::storage::json::JsonStorage;
 
-impl Plugin for Perms {
-    fn load(load: &mut Load<Self>) -> Result<Self> {
+impl ConcurrentPlugin for Perms {
+    fn load(load: &mut Load<Self, Concurrent>) -> Result<Self> {
         let settings = Settings::new(load.config(settings::DEFAULTS)?);
         let root = soulshale_plugin::data_dir()?;
         let storage = JsonStorage::open(&root).map_err(|e| Error::msg(e.to_string()))?;
@@ -52,6 +53,10 @@ impl Plugin for Perms {
             PermsService::new(Arc::new(storage), settings.service(), clock)
                 .map_err(|e| Error::msg(e.to_string()))?,
         );
+        // Warnings from reading storage (including the ones met inside `new`).
+        for warning in service.take_warnings() {
+            soulshale_plugin::warn!("{warning}");
+        }
         let perms = Perms {
             service,
             settings,
@@ -73,4 +78,4 @@ impl Plugin for Perms {
     }
 }
 
-soulshale_plugin::export_plugin!(Perms);
+soulshale_plugin::export_plugin!(concurrent Perms);

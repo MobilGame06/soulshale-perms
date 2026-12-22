@@ -1,5 +1,6 @@
 //! `/perms user <name|uuid> ...`.
 
+use soulshale_plugin::Concurrent;
 use soulshale_plugin::Invocation;
 use soulshale_plugin::prelude::*;
 
@@ -13,21 +14,21 @@ use crate::state::Perms;
 
 type Handler = fn(&Perms, &Invocation<'_>) -> Result<i32>;
 
-fn leaf(name: &str, node: &str, f: Handler) -> Command<Perms> {
-    Command::<Perms>::literal(name)
+fn leaf(name: &str, node: &str, f: Handler) -> Command<Perms, Concurrent> {
+    Command::<Perms, Concurrent>::literal(name)
         .requires(&perm_node(&format!("user.{node}")))
         .executes(move |perms, _, inv| f(perms, inv))
 }
 
-fn track_argument(f: Handler) -> Command<Perms> {
-    Command::<Perms>::argument("track", ArgType::Word)
+fn track_argument(f: Handler) -> Command<Perms, Concurrent> {
+    Command::<Perms, Concurrent>::argument("track", ArgType::Word)
         .suggests(|perms, _, req| Ok(starting_with(req.remaining(), perms.service.track_names())))
         .executes(move |perms, _, inv| f(perms, inv))
 }
 
 /// The `user` subtree.
-pub fn tree() -> Command<Perms> {
-    let user = Command::<Perms>::argument("user", ArgType::Word)
+pub fn tree() -> Command<Perms, Concurrent> {
+    let user = Command::<Perms, Concurrent>::argument("user", ArgType::Word)
         .suggests(|_, _, req| Ok(starting_with(req.remaining(), online_names())))
         .then(leaf("info", "info", info))
         .then(permission_tree(Kind::User))
@@ -37,12 +38,12 @@ pub fn tree() -> Command<Perms> {
         .then(chat_tree(Kind::User, false))
         .then(chat_tree(Kind::User, true))
         .then(
-            Command::<Perms>::literal("promote")
+            Command::<Perms, Concurrent>::literal("promote")
                 .requires(&perm_node("user.promote"))
                 .then(track_argument(promote)),
         )
         .then(
-            Command::<Perms>::literal("demote")
+            Command::<Perms, Concurrent>::literal("demote")
                 .requires(&perm_node("user.demote"))
                 .then(track_argument(demote)),
         )
@@ -50,10 +51,10 @@ pub fn tree() -> Command<Perms> {
         .then(leaf("showtracks", "showtracks", showtracks))
         .then(
             container("primarygroup", Kind::User, "primarygroup").then(
-                Command::<Perms>::literal("set")
+                Command::<Perms, Concurrent>::literal("set")
                     .requires(&perm_node("user.primarygroup.set"))
                     .then(
-                        Command::<Perms>::argument("group_name", ArgType::Word)
+                        Command::<Perms, Concurrent>::argument("group_name", ArgType::Word)
                             .suggests(|perms, _, req| {
                                 Ok(starting_with(req.remaining(), perms.service.group_names()))
                             })
@@ -61,7 +62,7 @@ pub fn tree() -> Command<Perms> {
                     ),
             ),
         );
-    Command::<Perms>::literal("user")
+    Command::<Perms, Concurrent>::literal("user")
         .requires(&visible_node("user"))
         .then(user)
 }

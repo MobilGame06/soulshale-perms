@@ -1,5 +1,6 @@
 //! `/perms group <name> ...`, `/perms creategroup`, `/perms deletegroup`, `/perms listgroups`.
 
+use soulshale_plugin::Concurrent;
 use soulshale_plugin::Invocation;
 use soulshale_plugin::prelude::*;
 
@@ -13,28 +14,28 @@ use crate::state::Perms;
 
 type Handler = fn(&Perms, &Invocation<'_>) -> Result<i32>;
 
-fn group_argument(name: &str) -> Command<Perms> {
-    Command::<Perms>::argument(name, ArgType::Word)
+fn group_argument(name: &str) -> Command<Perms, Concurrent> {
+    Command::<Perms, Concurrent>::argument(name, ArgType::Word)
         .suggests(|perms, _, req| Ok(starting_with(req.remaining(), perms.service.group_names())))
 }
 
-fn leaf(name: &str, node: &str, f: Handler) -> Command<Perms> {
-    Command::<Perms>::literal(name)
+fn leaf(name: &str, node: &str, f: Handler) -> Command<Perms, Concurrent> {
+    Command::<Perms, Concurrent>::literal(name)
         .requires(&perm_node(&format!("group.{node}")))
         .executes(move |perms, _, inv| f(perms, inv))
 }
 
-fn word_leaf(name: &str, node: &str, arg: &str, f: Handler) -> Command<Perms> {
-    Command::<Perms>::literal(name)
+fn word_leaf(name: &str, node: &str, arg: &str, f: Handler) -> Command<Perms, Concurrent> {
+    Command::<Perms, Concurrent>::literal(name)
         .requires(&perm_node(&format!("group.{node}")))
         .then(
-            Command::<Perms>::argument(arg, ArgType::Word)
+            Command::<Perms, Concurrent>::argument(arg, ArgType::Word)
                 .executes(move |perms, _, inv| f(perms, inv)),
         )
 }
 
 /// The `group` subtree.
-pub fn tree() -> Command<Perms> {
+pub fn tree() -> Command<Perms, Concurrent> {
     let group = group_argument("group")
         .then(leaf("info", "info", info))
         .then(permission_tree(Kind::Group))
@@ -43,10 +44,10 @@ pub fn tree() -> Command<Perms> {
         .then(chat_tree(Kind::Group, false))
         .then(chat_tree(Kind::Group, true))
         .then(
-            Command::<Perms>::literal("setweight")
+            Command::<Perms, Concurrent>::literal("setweight")
                 .requires(&perm_node("group.setweight"))
                 .then(
-                    Command::<Perms>::argument(
+                    Command::<Perms, Concurrent>::argument(
                         "weight",
                         ArgType::Integer {
                             min: None,
@@ -57,10 +58,10 @@ pub fn tree() -> Command<Perms> {
                 ),
         )
         .then(
-            Command::<Perms>::literal("setdisplayname")
+            Command::<Perms, Concurrent>::literal("setdisplayname")
                 .requires(&perm_node("group.setdisplayname"))
                 .then(
-                    Command::<Perms>::argument("name", ArgType::GreedyString)
+                    Command::<Perms, Concurrent>::argument("name", ArgType::GreedyString)
                         .executes(|perms, _, inv| set_display_name(perms, inv)),
                 ),
         )
@@ -68,24 +69,24 @@ pub fn tree() -> Command<Perms> {
         .then(word_leaf("rename", "rename", "new", rename))
         .then(word_leaf("clone", "clone", "new", clone))
         .then(leaf("listmembers", "listmembers", list_members));
-    Command::<Perms>::literal("group")
+    Command::<Perms, Concurrent>::literal("group")
         .requires(&visible_node("group"))
         .then(group)
 }
 
 /// `creategroup`, `deletegroup` and `listgroups`.
-pub fn top_level() -> Vec<Command<Perms>> {
+pub fn top_level() -> Vec<Command<Perms, Concurrent>> {
     vec![
-        Command::<Perms>::literal("creategroup")
+        Command::<Perms, Concurrent>::literal("creategroup")
             .requires(&perm_node("group.create"))
             .then(
-                Command::<Perms>::argument("name", ArgType::Word)
+                Command::<Perms, Concurrent>::argument("name", ArgType::Word)
                     .executes(|perms, _, inv| create(perms, inv)),
             ),
-        Command::<Perms>::literal("deletegroup")
+        Command::<Perms, Concurrent>::literal("deletegroup")
             .requires(&perm_node("group.delete"))
             .then(group_argument("name").executes(|perms, _, inv| delete(perms, inv))),
-        Command::<Perms>::literal("listgroups")
+        Command::<Perms, Concurrent>::literal("listgroups")
             .requires(&perm_node("group.list"))
             .executes(|perms, _, inv| list(perms, inv)),
     ]

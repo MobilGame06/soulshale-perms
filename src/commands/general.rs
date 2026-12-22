@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use soulshale_plugin::Concurrent;
 use soulshale_plugin::prelude::*;
 use soulshale_plugin::{Invocation, Sender};
 
@@ -27,44 +28,53 @@ use crate::storage::{Bundle, Storage};
 
 type Handler = fn(&Perms, &Invocation<'_>) -> Result<i32>;
 
-fn run(command: Command<Perms>, f: Handler) -> Command<Perms> {
+fn run(command: Command<Perms, Concurrent>, f: Handler) -> Command<Perms, Concurrent> {
     command.executes(move |perms, _, inv| f(perms, inv))
 }
 
-fn gated(name: &str) -> Command<Perms> {
-    Command::<Perms>::literal(name).requires(&perm_node(name))
+fn gated(name: &str) -> Command<Perms, Concurrent> {
+    Command::<Perms, Concurrent>::literal(name).requires(&perm_node(name))
 }
 
 /// A permission node as one greedy argument: it may hold `*`, which a word argument refuses.
-fn node_argument(name: &str) -> Command<Perms> {
-    Command::<Perms>::argument(name, ArgType::GreedyString)
+fn node_argument(name: &str) -> Command<Perms, Concurrent> {
+    Command::<Perms, Concurrent>::argument(name, ArgType::GreedyString)
         .suggests(|perms, _, req| Ok(permission_candidates(perms, req.remaining())))
 }
 
 /// All the general commands.
-pub fn trees() -> Vec<Command<Perms>> {
+pub fn trees() -> Vec<Command<Perms, Concurrent>> {
     let user = || {
-        Command::<Perms>::argument("user", ArgType::Word)
+        Command::<Perms, Concurrent>::argument("user", ArgType::Word)
             .suggests(|_, _, req| Ok(starting_with(req.remaining(), online_names())))
     };
     let file = |name: &str| {
-        Command::<Perms>::argument(name, ArgType::Word)
+        Command::<Perms, Concurrent>::argument(name, ArgType::Word)
             .suggests(|_, _, req| Ok(starting_with(req.remaining(), export_files())))
     };
     vec![
         gated("search").then(run(node_argument("node"), search)),
         gated("check").then(user().then(run(node_argument("line"), check))),
-        Command::<Perms>::literal("verbose")
+        Command::<Perms, Concurrent>::literal("verbose")
             .requires(&perm_node("verbose"))
-            .then(run(Command::<Perms>::literal("on"), verbose_on).then(run(user(), verbose_on)))
-            .then(run(Command::<Perms>::literal("off"), verbose_off))
-            .then(run(Command::<Perms>::literal("paste"), verbose_paste)),
+            .then(
+                run(Command::<Perms, Concurrent>::literal("on"), verbose_on)
+                    .then(run(user(), verbose_on)),
+            )
+            .then(run(
+                Command::<Perms, Concurrent>::literal("off"),
+                verbose_off,
+            ))
+            .then(run(
+                Command::<Perms, Concurrent>::literal("paste"),
+                verbose_paste,
+            )),
         run(gated("info"), info),
         run(gated("reload"), reload),
         gated("export")
             .executes(|perms, _, inv| export(perms, inv))
             .then(run(
-                Command::<Perms>::argument("file", ArgType::Word),
+                Command::<Perms, Concurrent>::argument("file", ArgType::Word),
                 export,
             )),
         gated("import").then(run(file("file"), import)),
@@ -72,11 +82,11 @@ pub fn trees() -> Vec<Command<Perms>> {
         run(gated("editor"), editor),
         gated("applyedits").then(
             run(
-                Command::<Perms>::argument("code", ArgType::Word),
+                Command::<Perms, Concurrent>::argument("code", ArgType::Word),
                 apply_edits,
             )
             .then(run(
-                Command::<Perms>::argument("flag", ArgType::Word)
+                Command::<Perms, Concurrent>::argument("flag", ArgType::Word)
                     .suggests(|_, _, req| Ok(starting_with(req.remaining(), owned(&["--force"])))),
                 apply_edits,
             )),
@@ -204,16 +214,68 @@ fn info(perms: &Perms, inv: &Invocation<'_>) -> Result<i32> {
     Ok(1)
 }
 
+/// How many warnings a reload reply lists before it says "and N more".
+const RELOAD_WARNING_LINES: usize = 5;
+/// The longest a single warning is shown in chat (characters); the log has it in full.
+const MAX_WARNING_CHARS: usize = 200;
+
+/// A warning as one short chat line: control characters become spaces, long text is cut.
+fn short_warning(warning: &str) -> String {
+    let flat: String = warning
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let flat = flat.trim();
+    if flat.chars().count() > MAX_WARNING_CHARS {
+        let cut: String = flat.chars().take(MAX_WARNING_CHARS).collect();
+        format!("{cut}...")
+    } else {
+        flat.to_owned()
+    }
+}
+
+/// The reply to a reload that produced warnings: the counts and up to five warnings, each
+/// escaped for MiniMessage by the message template, then "... and N more".
+fn reload_warning_text(lang: Lang, groups: usize, tracks: usize, warnings: &[String]) -> String {
+    let mut list = String::new();
+    for warning in warnings.iter().take(RELOAD_WARNING_LINES) {
+        list.push_str(&render(lang, Msg::WarningLine, &[&short_warning(warning)]));
+    }
+    if warnings.len() > RELOAD_WARNING_LINES {
+        let more = (warnings.len() - RELOAD_WARNING_LINES).to_string();
+        list.push_str(&render(lang, Msg::WarningsMore, &[&more]));
+    }
+    // The list is already markup; it must not be escaped a second time, so it is appended
+    // after the escaped message instead of being passed as an argument.
+    let head = render(
+        lang,
+        Msg::ReloadedWithWarnings,
+        &[
+            &groups.to_string(),
+            &tracks.to_string(),
+            &warnings.len().to_string(),
+            "",
+        ],
+    );
+    format!("{head}{list}")
+}
+
 fn reload(perms: &Perms, inv: &Invocation<'_>) -> Result<i32> {
     let cx = Cx::new(perms, inv);
     match cx.svc().reload() {
-        Ok(()) => cx.done(
-            Msg::Reloaded,
-            &[
-                &cx.svc().group_names().len().to_string(),
-                &cx.svc().track_names().len().to_string(),
-            ],
-        ),
+        Ok(()) => {
+            let groups = cx.svc().group_names().len();
+            let tracks = cx.svc().track_names().len();
+            let warnings = cx.svc().take_warnings();
+            if warnings.is_empty() {
+                return cx.done(Msg::Reloaded, &[&groups.to_string(), &tracks.to_string()]);
+            }
+            for warning in &warnings {
+                soulshale_plugin::warn!("reload: {warning}");
+            }
+            cx.say_markup(&reload_warning_text(cx.lang, groups, tracks, &warnings))?;
+            Ok(1)
+        }
         Err(e) => cx.error(&e),
     }
 }
@@ -579,6 +641,58 @@ fn apply_edits(perms: &Perms, inv: &Invocation<'_>) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn warnings(n: usize) -> Vec<String> {
+        (0..n).map(|i| format!("warning {i}")).collect()
+    }
+
+    #[test]
+    fn reload_warnings_show_counts_and_every_warning_up_to_five() {
+        let out = reload_warning_text(Lang::En, 3, 1, &warnings(2));
+        assert!(out.contains("3 groups and 1 tracks"), "{out}");
+        assert!(out.contains("2 warning(s)"), "{out}");
+        assert!(
+            out.contains("warning 0") && out.contains("warning 1"),
+            "{out}"
+        );
+        assert!(!out.contains("more"), "{out}");
+        assert!(
+            !out.contains("Reloaded 3 groups and 1 tracks from storage"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn reload_warnings_are_truncated_with_a_remainder() {
+        let out = reload_warning_text(Lang::En, 1, 1, &warnings(8));
+        assert!(
+            out.contains("warning 4") && !out.contains("warning 5"),
+            "{out}"
+        );
+        assert!(out.contains("... and 3 more"), "{out}");
+        let exactly = reload_warning_text(Lang::De, 1, 1, &warnings(5));
+        assert!(!exactly.contains("weitere"), "{exactly}");
+        let de = reload_warning_text(Lang::De, 1, 1, &warnings(6));
+        assert!(de.contains("... und 1 weitere"), "{de}");
+    }
+
+    #[test]
+    fn reload_warnings_cannot_inject_markup() {
+        let attack = vec!["<click:run_command:/op x> bad".to_owned()];
+        let out = reload_warning_text(Lang::En, 1, 1, &attack);
+        let at = out.find("<click:run_command").expect("kept as text");
+        assert_eq!(&out[at - 1..at], "\\", "{out}");
+    }
+
+    #[test]
+    fn long_or_multiline_warnings_become_one_short_line() {
+        assert_eq!(short_warning("a\nb\tc"), "a b c");
+        let long = "x".repeat(500);
+        let short = short_warning(&long);
+        assert_eq!(short.chars().count(), MAX_WARNING_CHARS + 3);
+        assert!(short.ends_with("..."));
+        assert_eq!(short_warning("  ok  "), "ok");
+    }
 
     #[test]
     fn export_names_stay_inside_the_folder() {

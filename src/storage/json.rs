@@ -37,7 +37,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use super::{Bundle, Storage, UserSummary};
+use super::{Bundle, ItemKind, Storage, StorageWarning, UserSummary};
 use crate::error::{PermsError, PermsResult};
 use crate::model::{Group, NodeKind, Track, User};
 
@@ -249,7 +249,7 @@ fn remove_if_exists(path: &Path) -> PermsResult<()> {
 /// The data store that keeps one JSON file per group, track and user.
 pub struct JsonStorage {
     root: PathBuf,
-    warnings: Mutex<Vec<String>>,
+    warnings: Mutex<Vec<StorageWarning>>,
     /// Serialises writers so that `import` and single writes never interleave.
     write_lock: Mutex<()>,
 }
@@ -343,11 +343,40 @@ impl JsonStorage {
 
     /// Problems found while reading (corrupt files that were set aside); drains the list.
     pub fn take_warnings(&self) -> Vec<String> {
+        self.drain_warning_items()
+            .into_iter()
+            .map(|w| w.message)
+            .collect()
+    }
+
+    fn drain_warning_items(&self) -> Vec<StorageWarning> {
         std::mem::take(&mut *lock(&self.warnings))
     }
 
     fn warn(&self, message: String) {
-        lock(&self.warnings).push(message);
+        lock(&self.warnings).push(StorageWarning {
+            message,
+            quarantined: None,
+        });
+    }
+
+    /// A warning about a file that was set aside; the item is derived from the path.
+    fn warn_quarantined(&self, path: &Path, message: String) {
+        let kind = match path
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|n| n.to_str())
+        {
+            Some("groups") => Some(ItemKind::Group),
+            Some("tracks") => Some(ItemKind::Track),
+            Some("users") => Some(ItemKind::User),
+            _ => None,
+        };
+        let name = path.file_stem().and_then(|n| n.to_str()).map(str::to_owned);
+        lock(&self.warnings).push(StorageWarning {
+            message,
+            quarantined: kind.zip(name),
+        });
     }
 
     fn dir(&self, kind: &str) -> PathBuf {
@@ -381,11 +410,14 @@ impl JsonStorage {
             n += 1;
         }
         match fs::rename(path, &target) {
-            Ok(()) => self.warn(format!(
-                "{}: {reason}; moved to {}",
-                path.display(),
-                target.display()
-            )),
+            Ok(()) => self.warn_quarantined(
+                path,
+                format!(
+                    "{}: {reason}; moved to {}",
+                    path.display(),
+                    target.display()
+                ),
+            ),
             Err(e) => self.warn(format!(
                 "{}: {reason}; could not move it aside: {e}",
                 path.display()
@@ -546,6 +578,10 @@ enum Undo {
 impl Storage for JsonStorage {
     fn load_groups(&self) -> PermsResult<Vec<Group>> {
         self.read_groups()
+    }
+
+    fn drain_warnings(&self) -> Vec<StorageWarning> {
+        self.drain_warning_items()
     }
 
     fn save_group(&self, group: &Group) -> PermsResult<()> {

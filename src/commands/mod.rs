@@ -35,6 +35,7 @@ mod parse;
 mod track;
 mod user;
 
+use soulshale_plugin::Concurrent;
 use soulshale_plugin::prelude::*;
 use soulshale_plugin::{Invocation, Sender};
 
@@ -352,14 +353,14 @@ fn help(perms: &Perms, inv: &Invocation<'_>) -> Result<i32> {
 }
 
 /// The whole tree under a root literal.
-fn root(name: &str) -> Command<Perms> {
-    let mut command = Command::<Perms>::literal(name)
+fn root(name: &str) -> Command<Perms, Concurrent> {
+    let mut command = Command::<Perms, Concurrent>::literal(name)
         .requires(&perm_node("command"))
         .executes(|perms, _, inv| help(perms, inv))
         .then(
-            Command::<Perms>::literal("help")
+            Command::<Perms, Concurrent>::literal("help")
                 .then(
-                    Command::<Perms>::argument(
+                    Command::<Perms, Concurrent>::argument(
                         "page",
                         ArgType::Integer {
                             min: Some(1),
@@ -384,7 +385,7 @@ fn root(name: &str) -> Command<Perms> {
 }
 
 /// Registers the permission nodes and the commands `/perms`, `/sperms` and `/lp`.
-pub fn register(load: &mut Load<Perms>) -> Result<()> {
+pub fn register(load: &mut Load<Perms, Concurrent>) -> Result<()> {
     let commands = [root("perms"), root("sperms"), root("lp")];
     debug_assert!(registered_nodes().iter().any(|n| n == ROOT));
     for node in registered_nodes() {

@@ -1,5 +1,6 @@
 //! `/perms track <name> ...`, `/perms createtrack`, `/perms deletetrack`, `/perms listtracks`.
 
+use soulshale_plugin::Concurrent;
 use soulshale_plugin::Invocation;
 use soulshale_plugin::prelude::*;
 
@@ -9,34 +10,34 @@ use crate::state::Perms;
 
 type Handler = fn(&Perms, &Invocation<'_>) -> Result<i32>;
 
-fn track_argument(name: &str) -> Command<Perms> {
-    Command::<Perms>::argument(name, ArgType::Word)
+fn track_argument(name: &str) -> Command<Perms, Concurrent> {
+    Command::<Perms, Concurrent>::argument(name, ArgType::Word)
         .suggests(|perms, _, req| Ok(starting_with(req.remaining(), perms.service.track_names())))
 }
 
-fn group_argument() -> Command<Perms> {
-    Command::<Perms>::argument("group_name", ArgType::Word)
+fn group_argument() -> Command<Perms, Concurrent> {
+    Command::<Perms, Concurrent>::argument("group_name", ArgType::Word)
         .suggests(|perms, _, req| Ok(starting_with(req.remaining(), perms.service.group_names())))
 }
 
-fn gated(name: &str, node: &str) -> Command<Perms> {
-    Command::<Perms>::literal(name).requires(&perm_node(&format!("track.{node}")))
+fn gated(name: &str, node: &str) -> Command<Perms, Concurrent> {
+    Command::<Perms, Concurrent>::literal(name).requires(&perm_node(&format!("track.{node}")))
 }
 
-fn run(command: Command<Perms>, f: Handler) -> Command<Perms> {
+fn run(command: Command<Perms, Concurrent>, f: Handler) -> Command<Perms, Concurrent> {
     command.executes(move |perms, _, inv| f(perms, inv))
 }
 
 /// The `track` subtree.
-pub fn tree() -> Command<Perms> {
-    let position = Command::<Perms>::argument(
+pub fn tree() -> Command<Perms, Concurrent> {
+    let position = Command::<Perms, Concurrent>::argument(
         "position",
         ArgType::Integer {
             min: Some(1),
             max: None,
         },
     );
-    Command::<Perms>::literal("track")
+    Command::<Perms, Concurrent>::literal("track")
         .requires(&visible_node("track"))
         .then(
             track_argument("track")
@@ -48,19 +49,19 @@ pub fn tree() -> Command<Perms> {
 }
 
 /// `createtrack`, `deletetrack` and `listtracks`.
-pub fn top_level() -> Vec<Command<Perms>> {
+pub fn top_level() -> Vec<Command<Perms, Concurrent>> {
     vec![
-        Command::<Perms>::literal("createtrack")
+        Command::<Perms, Concurrent>::literal("createtrack")
             .requires(&perm_node("track.create"))
             .then(run(
-                Command::<Perms>::argument("name", ArgType::Word),
+                Command::<Perms, Concurrent>::argument("name", ArgType::Word),
                 create,
             )),
-        Command::<Perms>::literal("deletetrack")
+        Command::<Perms, Concurrent>::literal("deletetrack")
             .requires(&perm_node("track.delete"))
             .then(run(track_argument("name"), delete)),
         run(
-            Command::<Perms>::literal("listtracks").requires(&perm_node("track.list")),
+            Command::<Perms, Concurrent>::literal("listtracks").requires(&perm_node("track.list")),
             list,
         ),
     ]

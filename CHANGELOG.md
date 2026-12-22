@@ -4,6 +4,29 @@ All notable changes to this project are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- #3: the plugin declared `threading = "concurrent"` but was exported as serialized. It now
+  implements `ConcurrentPlugin` and is exported with `export_plugin!(concurrent Perms)`; the
+  handlers, command tree, scheduler tasks and listeners work on `&self`, and no lock is held
+  across a call into the host.
+- #1: corrupt group and track files are reported after startup and after `/perms reload`
+  (`PermsService::take_warnings`). A reload keeps the previous in-memory version of a corrupt
+  group or track and writes it back; a corrupt `default` group at first load raises a loud
+  warning instead of silently becoming empty. The set-aside `.corrupt-<seconds>` file is never
+  deleted.
+- #2: a joining player's user file is no longer written while the permission lock is held, so a
+  slow disk can no longer stall permission checks. Writes stay ordered per user; a failed write
+  is reported as a warning and retried on the next change or join.
+- #1 (plugin side): warnings from reading storage, including the ones met while loading and
+  reloading, are logged at load. `/perms reload` no longer reports plain success when storage
+  warned: it lists the counts and up to 5 warnings (escaped, "... and N more") and logs all of
+  them.
+- README: a security note that the nodes for setting permissions, parents, promote, import and
+  editor apply allow self-granting `*` and belong to fully trusted staff only.
+
 ## [1.0.0] - 2026-12-22
 
 ### Changed

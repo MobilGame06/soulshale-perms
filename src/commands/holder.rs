@@ -1,6 +1,7 @@
 //! The subtrees `permission`, `parent`, `meta`, `prefix` and `suffix`, shared by
 //! `/perms user <name>` and `/perms group <name>`.
 
+use soulshale_plugin::Concurrent;
 use soulshale_plugin::Invocation;
 use soulshale_plugin::prelude::*;
 
@@ -17,7 +18,11 @@ use crate::state::{Perms, u128_to_uuid};
 
 pub(super) type Handler = fn(&Perms, &Invocation<'_>, Kind) -> Result<i32>;
 
-pub(super) fn run(command: Command<Perms>, kind: Kind, f: Handler) -> Command<Perms> {
+pub(super) fn run(
+    command: Command<Perms, Concurrent>,
+    kind: Kind,
+    f: Handler,
+) -> Command<Perms, Concurrent> {
     command.executes(move |perms, _, inv| f(perms, inv, kind))
 }
 
@@ -58,12 +63,14 @@ pub(super) fn tail_slots(perms: &Perms, tail: Tail) -> (Vec<Vec<String>>, Vec<St
     (slots, contexts)
 }
 
-pub(super) fn tail_argument(tail: Tail, kind: Kind, f: Handler) -> Command<Perms> {
+pub(super) fn tail_argument(tail: Tail, kind: Kind, f: Handler) -> Command<Perms, Concurrent> {
     run(
-        Command::<Perms>::argument("args", ArgType::GreedyString).suggests(move |perms, _, req| {
-            let (slots, rest) = tail_slots(perms, tail);
-            Ok(tail_suggestions(req.remaining(), &slots, &rest))
-        }),
+        Command::<Perms, Concurrent>::argument("args", ArgType::GreedyString).suggests(
+            move |perms, _, req| {
+                let (slots, rest) = tail_slots(perms, tail);
+                Ok(tail_suggestions(req.remaining(), &slots, &rest))
+            },
+        ),
         kind,
         f,
     )
@@ -71,56 +78,59 @@ pub(super) fn tail_argument(tail: Tail, kind: Kind, f: Handler) -> Command<Perms
 
 /// `<argument> [tail]`: the command also runs without the tail.
 pub(super) fn optional_tail(
-    arg: Command<Perms>,
+    arg: Command<Perms, Concurrent>,
     tail: Tail,
     kind: Kind,
     f: Handler,
-) -> Command<Perms> {
+) -> Command<Perms, Concurrent> {
     run(arg.then(tail_argument(tail, kind, f)), kind, f)
 }
 
 /// `<argument> <tail>`: the tail is required.
 pub(super) fn required_tail(
-    arg: Command<Perms>,
+    arg: Command<Perms, Concurrent>,
     tail: Tail,
     kind: Kind,
     f: Handler,
-) -> Command<Perms> {
+) -> Command<Perms, Concurrent> {
     arg.then(tail_argument(tail, kind, f))
 }
 
 /// `<node> [tail]` as one greedy argument. A node may hold `*`, which a word argument refuses;
 /// [`Cx::arg`] splits the line into `node` and `args` again.
-pub(super) fn node_line(tail: Tail, kind: Kind, f: Handler) -> Command<Perms> {
+pub(super) fn node_line(tail: Tail, kind: Kind, f: Handler) -> Command<Perms, Concurrent> {
     run(
-        Command::<Perms>::argument("line", ArgType::GreedyString).suggests(move |perms, _, req| {
-            let remaining = req.remaining();
-            let Some((node, rest)) = remaining.split_once(char::is_whitespace) else {
-                return Ok(permission_candidates(perms, remaining));
-            };
-            let (slots, contexts) = tail_slots(perms, tail);
-            Ok(tail_suggestions(rest.trim_start(), &slots, &contexts)
-                .into_iter()
-                .map(|item| format!("{node} {item}"))
-                .collect())
-        }),
+        Command::<Perms, Concurrent>::argument("line", ArgType::GreedyString).suggests(
+            move |perms, _, req| {
+                let remaining = req.remaining();
+                let Some((node, rest)) = remaining.split_once(char::is_whitespace) else {
+                    return Ok(permission_candidates(perms, remaining));
+                };
+                let (slots, contexts) = tail_slots(perms, tail);
+                Ok(tail_suggestions(rest.trim_start(), &slots, &contexts)
+                    .into_iter()
+                    .map(|item| format!("{node} {item}"))
+                    .collect())
+            },
+        ),
         kind,
         f,
     )
 }
 
-pub(super) fn key_argument() -> Command<Perms> {
-    Command::<Perms>::argument("key", ArgType::Word)
+pub(super) fn key_argument() -> Command<Perms, Concurrent> {
+    Command::<Perms, Concurrent>::argument("key", ArgType::Word)
 }
 
-fn group_argument(name: &str) -> Command<Perms> {
-    Command::<Perms>::argument(name, ArgType::Word)
+fn group_argument(name: &str) -> Command<Perms, Concurrent> {
+    Command::<Perms, Concurrent>::argument(name, ArgType::Word)
         .suggests(|perms, _, req| Ok(starting_with(req.remaining(), perms.service.group_names())))
 }
 
-pub(super) fn leaf(name: &str, kind: Kind, node: &str, f: Handler) -> Command<Perms> {
+pub(super) fn leaf(name: &str, kind: Kind, node: &str, f: Handler) -> Command<Perms, Concurrent> {
     run(
-        Command::<Perms>::literal(name).requires(&perm_node(&format!("{}.{node}", kind.area()))),
+        Command::<Perms, Concurrent>::literal(name)
+            .requires(&perm_node(&format!("{}.{node}", kind.area()))),
         kind,
         f,
     )
@@ -128,12 +138,14 @@ pub(super) fn leaf(name: &str, kind: Kind, node: &str, f: Handler) -> Command<Pe
 
 /// A literal that only groups subcommands (`permission`, `parent`, `meta`, ...): it needs the
 /// visibility node of its area, so a sender who may use none of its children never reaches it.
-pub(super) fn container(name: &str, kind: Kind, path: &str) -> Command<Perms> {
-    Command::<Perms>::literal(name).requires(&visible_node(&format!("{}.{path}", kind.area())))
+pub(super) fn container(name: &str, kind: Kind, path: &str) -> Command<Perms, Concurrent> {
+    Command::<Perms, Concurrent>::literal(name)
+        .requires(&visible_node(&format!("{}.{path}", kind.area())))
 }
 
-pub(super) fn gated(name: &str, kind: Kind, node: &str) -> Command<Perms> {
-    Command::<Perms>::literal(name).requires(&perm_node(&format!("{}.{node}", kind.area())))
+pub(super) fn gated(name: &str, kind: Kind, node: &str) -> Command<Perms, Concurrent> {
+    Command::<Perms, Concurrent>::literal(name)
+        .requires(&perm_node(&format!("{}.{node}", kind.area())))
 }
 
 /// What a change did, as a message. `thing` names the entry, `expiry` is set for temporary ones.
@@ -208,7 +220,7 @@ pub(super) fn context_tail(cx: &Cx<'_, '_>) -> Result<ContextSet, ArgError> {
 // permission
 
 /// `permission set|unset|settemp|unsettemp|check|info`.
-pub fn permission_tree(kind: Kind) -> Command<Perms> {
+pub fn permission_tree(kind: Kind) -> Command<Perms, Concurrent> {
     container("permission", kind, "permission")
         .then(gated("set", kind, "permission.set").then(node_line(Tail::Set, kind, permission_set)))
         .then(gated("unset", kind, "permission.unset").then(node_line(
@@ -434,7 +446,7 @@ pub(super) fn list_or_empty(t: &Target<'_, '_>, header: Msg, lines: &[String]) -
 
 /// `parent add|set|remove|addtemp|removetemp|info`, under the literal `name` (`parent`, or
 /// `group` as the alias for users).
-pub fn parent_tree(kind: Kind, name: &str) -> Command<Perms> {
+pub fn parent_tree(kind: Kind, name: &str) -> Command<Perms, Concurrent> {
     let parent = || group_argument("parent");
     container(name, kind, "parent")
         .then(gated("add", kind, "parent.add").then(optional_tail(

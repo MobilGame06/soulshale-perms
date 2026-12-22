@@ -7,6 +7,7 @@
 use std::sync::{Arc, OnceLock};
 
 use serde_json::{Value, json};
+use soulshale_plugin::Concurrent;
 use soulshale_plugin::event::ChatRender;
 use soulshale_plugin::prelude::*;
 
@@ -124,7 +125,7 @@ fn render(_ctx: &Ctx<'_>, request: &ChatRender<'_>) -> Option<Text> {
     .map(Text::json)
 }
 
-pub fn register(load: &mut Load<Perms>, service: Arc<PermsService>) -> Result<()> {
+pub fn register(load: &mut Load<Perms, Concurrent>, service: Arc<PermsService>) -> Result<()> {
     let _ = SERVICE.set(service);
     load.on::<event::PlayerChat>().handle(|perms, ctx, e| {
         if perms.settings.chat_enabled() {
