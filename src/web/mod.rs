@@ -16,3 +16,8 @@ impl WebServer {
 pub fn start(_perms: &Perms) -> Result<WebServer> {
     Ok(WebServer)
 }
+
+/// A one-time login URL for the running web editor, or an error when it is not running.
+pub fn login_url(_perms: &Perms) -> Result<String> {
+    Err(Error::msg("the web editor is not running"))
+}
