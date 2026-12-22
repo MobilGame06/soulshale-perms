@@ -15,6 +15,10 @@ backups = 10
 # only manages data and offers the API.
 enabled = true
 
+[chat]
+# Show prefixes and suffixes in the chat line.
+enabled = true
+
 [web]
 # The web editor. It listens on the bind address only; keep it on 127.0.0.1 unless you
 # put a reverse proxy with TLS in front of it.

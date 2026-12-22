@@ -77,4 +77,9 @@ impl Settings {
         let minutes = self.0.int("web.session_minutes").unwrap_or(60);
         u64::try_from(minutes.clamp(1, 1440)).unwrap_or(60)
     }
+
+    /// Whether the chat line shows prefixes and suffixes.
+    pub fn chat_enabled(&self) -> bool {
+        self.0.bool_or("chat.enabled", true)
+    }
 }

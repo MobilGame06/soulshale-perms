@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+mod chat;
 mod commands;
 pub mod error;
 mod lang;
@@ -59,6 +60,7 @@ impl Plugin for Perms {
         if settings.provider_enabled() {
             provider::register(load, perms.service.clone())?;
         }
+        chat::register(load, perms.service.clone())?;
         lang::register(load)?;
         commands::register(load)?;
         Ok(perms)
