@@ -34,4 +34,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   plugin's command nodes, and the nodes that groups hold.
 - JSON storage with atomic writes, quarantine of corrupt files, manual backups, export and import.
 - Expiry sweep for temporary entries.
+- `docs/PLACEHOLDERS.md`: every placeholder of the `perms` and `luckperms` namespaces, with
+  parameters, return values, edge cases and examples; the README links to it.
 - Permission nodes `soulshale-perms.*` for every command, all defaulting to operators.
