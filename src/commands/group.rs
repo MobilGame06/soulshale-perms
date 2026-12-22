@@ -3,7 +3,7 @@
 use soulshale_plugin::Invocation;
 use soulshale_plugin::prelude::*;
 
-use super::args::{Cx, Kind, perm_node, starting_with, target};
+use super::args::{Cx, Kind, perm_node, starting_with, target, visible_node};
 use super::holder::{parent_tree, permission_tree};
 use super::meta::{chat_tree, meta_tree};
 use crate::lang::Msg;
@@ -68,7 +68,9 @@ pub fn tree() -> Command<Perms> {
         .then(word_leaf("rename", "rename", "new", rename))
         .then(word_leaf("clone", "clone", "new", clone))
         .then(leaf("listmembers", "listmembers", list_members));
-    Command::<Perms>::literal("group").then(group)
+    Command::<Perms>::literal("group")
+        .requires(&visible_node("group"))
+        .then(group)
 }
 
 /// `creategroup`, `deletegroup` and `listgroups`.

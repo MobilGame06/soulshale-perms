@@ -3,8 +3,8 @@
 use soulshale_plugin::Invocation;
 use soulshale_plugin::prelude::*;
 
-use super::args::{Kind, online_names, perm_node, starting_with, target};
-use super::holder::{parent_tree, permission_tree};
+use super::args::{Kind, online_names, perm_node, starting_with, target, visible_node};
+use super::holder::{container, parent_tree, permission_tree};
 use super::meta::{chat_tree, meta_tree};
 use crate::lang::Msg;
 use crate::model::NodeKind;
@@ -49,7 +49,7 @@ pub fn tree() -> Command<Perms> {
         .then(leaf("clear", "clear", clear))
         .then(leaf("showtracks", "showtracks", showtracks))
         .then(
-            Command::<Perms>::literal("primarygroup").then(
+            container("primarygroup", Kind::User, "primarygroup").then(
                 Command::<Perms>::literal("set")
                     .requires(&perm_node("user.primarygroup.set"))
                     .then(
@@ -61,7 +61,9 @@ pub fn tree() -> Command<Perms> {
                     ),
             ),
         );
-    Command::<Perms>::literal("user").then(user)
+    Command::<Perms>::literal("user")
+        .requires(&visible_node("user"))
+        .then(user)
 }
 
 fn info(perms: &Perms, inv: &Invocation<'_>) -> Result<i32> {

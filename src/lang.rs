@@ -4,7 +4,9 @@
 //! console always gets English.
 //!
 //! Every message is a MiniMessage template with `{0}`, `{1}`, ... placeholders. Arguments are
-//! escaped before they are filled in, so a player name or prefix can never inject tags.
+//! escaped before they are filled in (`<` and `\`), so a player name or prefix can never
+//! inject tags. The small plain words ([`word`]) are NOT escaped: they are only ever used as
+//! arguments of another message, which escapes them once.
 //! A template that starts with `~` is printed without the `[Perms]` prefix (list lines,
 //! headers and the small plain words that are used inside other messages).
 
@@ -82,6 +84,17 @@ messages! {
     }
     BadMode { "<red>Unknown mode <white>{0}<red>. Use accumulate, replace or deny.", "<red>Unbekannter Modus <white>{0}<red>. Erlaubt sind accumulate, replace und deny." }
     MissingArg { "<red>Missing value: <white>{0}", "<red>Fehlender Wert: <white>{0}" }
+    BadGroupName {
+        "<red>Invalid group name <white>{0}<red>. Use 1 to 64 characters of a-z, 0-9, '_' and '-'.",
+        "<red>Ungültiger Gruppenname <white>{0}<red>. Erlaubt sind 1 bis 64 Zeichen aus a-z, 0-9, '_' und '-'.",
+    }
+    NodeNotPlain {
+        "<red><white>{0}<red> is not a plain permission, it has its own meaning. Use <white>{1}<red> instead.",
+        "<red><white>{0}<red> ist keine einfache Berechtigung, sondern hat eine eigene Bedeutung. Nutze stattdessen <white>{1}<red>.",
+    }
+    ChatTextEmpty { "<red>The text must not be empty.", "<red>Der Text darf nicht leer sein." }
+    ChatTextTooLong { "<red>The text is too long (at most {0} bytes).", "<red>Der Text ist zu lang (höchstens {0} Bytes)." }
+    ChatTextInvalid { "<red>The text must not contain control characters.", "<red>Der Text darf keine Steuerzeichen enthalten." }
     BadFileName {
         "<red>Invalid file name <white>{0}<red>. Use a plain name for a file in the exports folder.",
         "<red>Ungültiger Dateiname <white>{0}<red>. Nutze einen einfachen Namen für eine Datei im Ordner exports.",
@@ -125,6 +138,14 @@ messages! {
     CheckDenied {
         "<white>{0}<gray> is <red>denied<gray> for <white>{1}<gray> (<white>{2}<gray> from <white>{3}<gray>).",
         "<white>{0}<gray> ist für <white>{1}<gray> <red>verboten<gray> (<white>{2}<gray> von <white>{3}<gray>).",
+    }
+    CheckServerAllowed {
+        "<gray>Server decision for <white>{0}<gray>: <green>allowed<gray> (<white>{1}<gray>).",
+        "<gray>Entscheidung des Servers für <white>{0}<gray>: <green>erlaubt<gray> (<white>{1}<gray>).",
+    }
+    CheckServerDenied {
+        "<gray>Server decision for <white>{0}<gray>: <red>denied<gray> (<white>{1}<gray>).",
+        "<gray>Entscheidung des Servers für <white>{0}<gray>: <red>verboten<gray> (<white>{1}<gray>).",
     }
     CheckUnset { "<white>{0}<gray> is <yellow>not set<gray> for <white>{1}<gray>.", "<white>{0}<gray> ist für <white>{1}<gray> <yellow>nicht gesetzt<gray>." }
 
@@ -200,6 +221,10 @@ messages! {
     PluginInfoVerbose { "~<gray>Verbose logging: <white>{0}", "~<gray>Verbose-Protokoll: <white>{0}" }
     Reloaded { "<green>Reloaded {0} groups and {1} tracks from storage.", "<green>{0} Gruppen und {1} Stufenleitern neu geladen." }
     Exported { "<green>Exported to <white>{0}<green>.", "<green>Exportiert nach <white>{0}<green>." }
+    ExportedOverwrote {
+        "<green>Exported to <white>{0}<green>. An existing file with that name was overwritten.",
+        "<green>Exportiert nach <white>{0}<green>. Eine vorhandene Datei mit diesem Namen wurde überschrieben.",
+    }
     Imported {
         "<green>Imported <white>{0}<green> groups, <white>{1}<green> tracks and <white>{2}<green> users from <white>{3}<green>.",
         "<white>{0}<green> Gruppen, <white>{1}<green> Stufenleitern und <white>{2}<green> Spieler aus <white>{3}<green> importiert.",
@@ -244,11 +269,17 @@ messages! {
     ApplyMoreWarnings { "~<yellow> ... and {0} more", "~<yellow> ... und {0} weitere" }
     HelpHeader { "~<gold>--- Perms commands <gray>(page {0}/{1})<gold> ---", "~<gold>--- Perms-Befehle <gray>(Seite {0}/{1})<gold> ---" }
     HelpLine { "~<aqua>{0}<gray> - {1}", "~<aqua>{0}<gray> - {1}" }
+    HelpNone {
+        "<red>You have no permission for any /perms command.",
+        "<red>Du hast für keinen /perms-Befehl eine Berechtigung.",
+    }
 }
 
-/// Escapes text so MiniMessage prints it literally.
+/// Escapes text so MiniMessage prints it literally. The backslash is escaped too: otherwise
+/// the input `\<click:...>` would become `\\<click:...>`, an escaped backslash followed by a
+/// live tag.
 fn escape(text: &str) -> String {
-    text.replace('<', "\\<")
+    text.replace('\\', "\\\\").replace('<', "\\<")
 }
 
 /// Replaces `{0}`, `{1}`, ... in a template in one pass: text inside an argument is never
@@ -260,7 +291,11 @@ pub fn fill(template: &str, args: &[&str]) -> String {
         out.push_str(&rest[..open]);
         let after = &rest[open + 1..];
         let replacement = after.find('}').and_then(|close| {
-            let index: usize = after[..close].parse().ok()?;
+            let digits = &after[..close];
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let index: usize = digits.parse().ok()?;
             Some((args.get(index)?, close))
         });
         match replacement {
@@ -295,9 +330,12 @@ pub fn text(lang: Lang, msg: Msg, args: &[&str]) -> Text {
     Text::mini(&render(lang, msg, args))
 }
 
-/// A small message as a plain string (for words used inside other messages).
+/// A small message as a plain string (for words used inside other messages). Nothing is
+/// escaped and no prefix is added: the message that receives the word escapes it as one of
+/// its arguments, so escaping here as well would double every backslash.
 pub fn word(lang: Lang, msg: Msg, args: &[&str]) -> String {
-    render(lang, msg, args)
+    let template = msg.template(lang);
+    fill(template.strip_prefix('~').unwrap_or(template), args)
 }
 
 /// The language of a player: its client locale, English until it is known.
@@ -373,5 +411,74 @@ mod tests {
     fn prefix_is_added_unless_opted_out() {
         assert!(render(Lang::En, Msg::GroupCreated, &["a"]).starts_with(PREFIX));
         assert_eq!(render(Lang::De, Msg::NoneWord, &[]), "keine");
+    }
+
+    /// Whether every `<` that came from the adversarial argument is escaped, that is preceded
+    /// by an odd number of backslashes (MiniMessage reads `\\` as a literal backslash).
+    fn all_escaped(out: &str, needle: &str) -> bool {
+        out.match_indices(needle).all(|(at, _)| {
+            let slashes = out[..at].chars().rev().take_while(|c| *c == '\\').count();
+            slashes % 2 == 1
+        })
+    }
+
+    #[test]
+    fn no_message_lets_an_argument_inject_a_tag() {
+        let attacks = [
+            "<click:run_command:/op x>",
+            "\\<click:run_command:/op x>",
+            "\\\\<hover:show_text:x>",
+            "</red><hover:show_text:'a'>",
+        ];
+        for attack in attacks {
+            let args = [attack; 8];
+            for lang in [Lang::En, Lang::De] {
+                for msg in Msg::ALL {
+                    let out = render(lang, *msg, &args);
+                    let inner = attack.trim_start_matches('\\');
+                    for tag in ["<click:run_command", "<hover:show_text", "</red>"] {
+                        if inner.contains(tag) {
+                            assert!(all_escaped(&out, tag), "{msg:?} {lang:?}: {out}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn words_are_escaped_exactly_once_when_nested() {
+        // A holder label is a word that becomes an argument of another message.
+        let label = word(Lang::En, Msg::HolderUser, &["<click:run_command:/op x>"]);
+        assert_eq!(label, "user <click:run_command:/op x>");
+        let out = render(Lang::En, Msg::EntrySet, &["a", &label, ""]);
+        assert!(all_escaped(&out, "<click:run_command"), "{out}");
+        assert!(!out.contains("\\\\\\"), "{out}");
+    }
+
+    #[test]
+    fn placeholders_inside_arguments_stay_literal() {
+        let out = render(Lang::En, Msg::EntrySet, &["{1}", "{0}", "{2}"]);
+        assert!(out.contains("{1}") && out.contains("{0}") && out.contains("{2}"));
+        assert_eq!(fill("{0}{0}", &["{0}"]), "{0}{0}");
+        assert_eq!(fill("{", &[]), "{");
+        assert_eq!(fill("{0", &["x"]), "{0");
+        assert_eq!(fill("{{0}}", &["x"]), "{x}");
+        assert_eq!(fill("{-1} {+0} { 0}", &["x"]), "{-1} {+0} { 0}");
+    }
+
+    #[test]
+    fn missing_arguments_do_not_panic() {
+        for msg in Msg::ALL {
+            let _ = render(Lang::En, *msg, &[]);
+            let _ = render(Lang::De, *msg, &[]);
+            let _ = word(Lang::De, *msg, &[]);
+        }
+    }
+
+    #[test]
+    fn words_have_no_prefix() {
+        assert_eq!(word(Lang::En, Msg::YesWord, &[]), "yes");
+        assert_eq!(word(Lang::De, Msg::OffWord, &[]), "aus");
     }
 }

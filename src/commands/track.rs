@@ -3,7 +3,7 @@
 use soulshale_plugin::Invocation;
 use soulshale_plugin::prelude::*;
 
-use super::args::{Cx, perm_node, starting_with};
+use super::args::{Cx, perm_node, starting_with, visible_node};
 use crate::lang::Msg;
 use crate::state::Perms;
 
@@ -36,13 +36,15 @@ pub fn tree() -> Command<Perms> {
             max: None,
         },
     );
-    Command::<Perms>::literal("track").then(
-        track_argument("track")
-            .then(run(gated("info", "info"), info))
-            .then(gated("append", "append").then(run(group_argument(), append)))
-            .then(gated("insert", "insert").then(group_argument().then(run(position, insert))))
-            .then(gated("remove", "remove").then(run(group_argument(), remove))),
-    )
+    Command::<Perms>::literal("track")
+        .requires(&visible_node("track"))
+        .then(
+            track_argument("track")
+                .then(run(gated("info", "info"), info))
+                .then(gated("append", "append").then(run(group_argument(), append)))
+                .then(gated("insert", "insert").then(group_argument().then(run(position, insert))))
+                .then(gated("remove", "remove").then(run(group_argument(), remove))),
+        )
 }
 
 /// `createtrack`, `deletetrack` and `listtracks`.

@@ -7,8 +7,8 @@ use soulshale_plugin::prelude::*;
 use soulshale_plugin::{Invocation, Sender};
 
 use super::args::{
-    Cx, Kind, MAX_LINES, now_ms, online_names, owned, parse_context, perm_node,
-    permission_candidates, registered_nodes, resolve_user, starting_with, target,
+    Cx, Kind, MAX_LINES, listed_nodes, now_ms, online_names, owned, parse_context, perm_node,
+    permission_candidates, resolve_user, starting_with, target,
 };
 use super::holder::check_report;
 use crate::error::{PermsError, PermsResult};
@@ -218,12 +218,28 @@ fn reload(perms: &Perms, inv: &Invocation<'_>) -> Result<i32> {
     }
 }
 
+/// Whether Windows treats a file with this name as a device (`con.json` opens the console).
+fn is_device_name(file: &str) -> bool {
+    let stem = file
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
+        || (stem.len() == 4
+            && (stem.starts_with("com") || stem.starts_with("lpt"))
+            && stem.ends_with(|c: char| c.is_ascii_digit()))
+}
+
 /// A plain file name for the exports folder, with `.json` added when missing. `None` for
-/// anything that could leave the folder.
+/// anything that could leave the folder: paths, drive letters, names that start with a dot,
+/// are longer than 64 characters, hold other characters than letters, digits, `_`, `-` and `.`
+/// or are device names.
 pub fn export_file_name(typed: &str) -> Option<String> {
     let valid = !typed.is_empty()
         && typed.len() <= 64
         && !typed.starts_with('.')
+        && !is_device_name(typed)
         && typed
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
@@ -267,18 +283,26 @@ fn export(perms: &Perms, inv: &Invocation<'_>) -> Result<i32> {
     let Some(name) = export_file_name(&typed) else {
         return cx.fail(Msg::BadFileName, &[&typed]);
     };
-    let written = (|| -> PermsResult<PathBuf> {
+    let written = (|| -> PermsResult<(PathBuf, bool)> {
         let bundle = cx.svc().export()?;
         let mut text = serde_json::to_string_pretty(&bundle)?;
         text.push('\n');
         let dir = exports_dir()?;
         std::fs::create_dir_all(&dir)?;
         let path = dir.join(&name);
+        let existed = path.exists();
         atomic_write(&path, text.as_bytes())?;
-        Ok(path)
+        Ok((path, existed))
     })();
     match written {
-        Ok(path) => cx.done(Msg::Exported, &[&path.display().to_string()]),
+        Ok((path, existed)) => {
+            let msg = if existed {
+                Msg::ExportedOverwrote
+            } else {
+                Msg::Exported
+            };
+            cx.done(msg, &[&path.display().to_string()])
+        }
         Err(e) => cx.error(&e),
     }
 }
@@ -351,15 +375,15 @@ impl Dest {
     }
 }
 
-/// MiniMessage markup as plain text for the log: tags are dropped, `\\<` becomes `<`.
+/// MiniMessage markup as plain text for the log: tags are dropped, `\<` becomes `<` and
+/// `\\` a single backslash.
 fn plain_of(markup: &str) -> String {
     let mut out = String::with_capacity(markup.len());
     let mut chars = markup.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
-            '\\' if chars.peek() == Some(&'<') => {
-                out.push('<');
-                chars.next();
+            '\\' if matches!(chars.peek(), Some('<' | '\\')) => {
+                out.extend(chars.next());
             }
             '<' => {
                 for t in chars.by_ref() {
@@ -406,7 +430,7 @@ fn editor(perms: &Perms, inv: &Invocation<'_>) -> Result<i32> {
     }
     let bytebin_url = perms.settings.luckperms_bytebin_url();
     let editor_url = perms.settings.luckperms_editor_url();
-    let data = luckperms::collect(&perms.service, registered_nodes());
+    let data = luckperms::collect(&perms.service, listed_nodes());
     let sender = cx.inv.sender();
     let uploader = match sender {
         Sender::Player(uuid) => Uploader {
@@ -579,6 +603,60 @@ mod tests {
     }
 
     #[test]
+    fn export_names_reject_traversal_devices_and_odd_text() {
+        for bad in [
+            "../x",
+            "..\\x",
+            "/etc/passwd",
+            "C:\\x",
+            "C:/x",
+            "\\\\server\\share",
+            "con",
+            "CON",
+            "con.json",
+            "Nul.txt",
+            "aux.x.json",
+            "com1",
+            "LPT9.json",
+            "a\0b",
+            "a\nb",
+            "\u{e4}",
+            "a:b",
+            "a*b",
+            "a?b",
+            "a<b",
+            "a|b",
+            "~x",
+            "%x",
+            "x\u{202e}y",
+        ] {
+            assert_eq!(export_file_name(bad), None, "{bad:?}");
+        }
+        // Not devices: only the exact stems are reserved.
+        for good in ["console", "com10", "com", "lpt", "auxx", "nul2", "a.con"] {
+            assert!(export_file_name(good).is_some(), "{good}");
+        }
+        // The result is always a plain file name in one folder.
+        for typed in ["a", "A.b", "x-y_z", "1.2.3"] {
+            let name = export_file_name(typed).expect(typed);
+            assert!(name.to_ascii_lowercase().ends_with(".json"));
+            assert!(!name.contains(['/', '\\', ':']));
+            assert!(std::path::Path::new(&name).components().count() == 1);
+        }
+        assert_eq!(
+            export_file_name("a.json.json").as_deref(),
+            Some("a.json.json")
+        );
+        assert_eq!(export_file_name(&"x".repeat(64)).map(|n| n.len()), Some(69));
+    }
+
+    #[test]
+    fn log_text_unescapes_backslashes() {
+        assert_eq!(plain_of("a \\\\ b \\\\\\<x>"), "a \\ b \\<x>");
+        assert_eq!(plain_of("\\q"), "\\q");
+    }
+
+    #[test]
     fn clock_text_wraps_at_midnight() {
         assert_eq!(clock_text(0), "00:00:00");
         assert_eq!(clock_text(86_399_000), "23:59:59");
@@ -612,6 +690,6 @@ mod tests {
         let done = apply_error_line(Lang::En, &LpError::SessionDone);
         let other = apply_error_line(Lang::En, &LpError::TooLarge);
         assert!(unknown.contains("--force") && done.contains("--force"));
-        assert!(other.contains("larger"));
+        assert!(other.contains(&LpError::TooLarge.to_string()));
     }
 }

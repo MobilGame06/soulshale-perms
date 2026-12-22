@@ -7,13 +7,13 @@ use soulshale_plugin::prelude::*;
 use super::args::{
     ArgError, Cx, DURATIONS, Kind, Target, context_candidates, context_parts, context_suffix,
     now_ms, owned, parse_context, parse_duration_tail, parse_set_args, parse_temp_args, perm_node,
-    permission_candidates, starting_with, tail_suggestions, target,
+    permission_candidates, starting_with, tail_suggestions, target, visible_node,
 };
 use crate::lang::Msg;
 use crate::model::duration::format_duration;
 use crate::model::{ContextSet, Node, NodeKind};
 use crate::service::{SetOutcome, TempMode};
-use crate::state::Perms;
+use crate::state::{Perms, u128_to_uuid};
 
 pub(super) type Handler = fn(&Perms, &Invocation<'_>, Kind) -> Result<i32>;
 
@@ -126,6 +126,12 @@ pub(super) fn leaf(name: &str, kind: Kind, node: &str, f: Handler) -> Command<Pe
     )
 }
 
+/// A literal that only groups subcommands (`permission`, `parent`, `meta`, ...): it needs the
+/// visibility node of its area, so a sender who may use none of its children never reaches it.
+pub(super) fn container(name: &str, kind: Kind, path: &str) -> Command<Perms> {
+    Command::<Perms>::literal(name).requires(&visible_node(&format!("{}.{path}", kind.area())))
+}
+
 pub(super) fn gated(name: &str, kind: Kind, node: &str) -> Command<Perms> {
     Command::<Perms>::literal(name).requires(&perm_node(&format!("{}.{node}", kind.area())))
 }
@@ -203,7 +209,7 @@ pub(super) fn context_tail(cx: &Cx<'_, '_>) -> Result<ContextSet, ArgError> {
 
 /// `permission set|unset|settemp|unsettemp|check|info`.
 pub fn permission_tree(kind: Kind) -> Command<Perms> {
-    Command::<Perms>::literal("permission")
+    container("permission", kind, "permission")
         .then(gated("set", kind, "permission.set").then(node_line(Tail::Set, kind, permission_set)))
         .then(gated("unset", kind, "permission.unset").then(node_line(
             Tail::Context,
@@ -230,6 +236,31 @@ pub fn permission_tree(kind: Kind) -> Command<Perms> {
         .then(leaf("info", kind, "permission.info", permission_info))
 }
 
+/// The node of `permission set` and `settemp`, lower-cased, if it is a plain permission. A key
+/// such as `group.admin`, `prefix.1.x`, `suffix.1.x`, `meta.a.b`, `weight.5` or `displayname.x`
+/// has its own meaning, so setting it here would silently add a parent, a prefix or a weight
+/// with the wrong semantics (and no checks); the error holds the command to use instead.
+pub fn plain_permission_key(raw: &str) -> Result<String, &'static str> {
+    let key = raw.trim().to_ascii_lowercase();
+    match Node::permission(&key, true).kind() {
+        NodeKind::Permission(_) => Ok(key),
+        NodeKind::Parent(_) => Err("/perms <user|group> <name> parent add <group>"),
+        NodeKind::Prefix { .. } => Err("/perms <user|group> <name> prefix add <weight> <text>"),
+        NodeKind::Suffix { .. } => Err("/perms <user|group> <name> suffix add <weight> <text>"),
+        NodeKind::Meta { .. } => Err("/perms <user|group> <name> meta set <key> <value>"),
+        NodeKind::Weight(_) => Err("/perms group <name> setweight <weight>"),
+        NodeKind::DisplayName(_) => Err("/perms group <name> setdisplayname <name>"),
+    }
+}
+
+/// [`plain_permission_key`] of the `node` argument, or the reply that explains the refusal.
+fn checked_key(t: &Target<'_, '_>) -> std::result::Result<String, Result<i32>> {
+    let raw = t.cx.arg("node");
+    plain_permission_key(&raw).map_err(|hint| {
+        t.cx.fail(Msg::NodeNotPlain, &[&raw.to_ascii_lowercase(), hint])
+    })
+}
+
 fn permission_set(perms: &Perms, inv: &Invocation<'_>, kind: Kind) -> Result<i32> {
     let Some(t) = start(perms, inv, kind)? else {
         return Ok(0);
@@ -238,7 +269,10 @@ fn permission_set(perms: &Perms, inv: &Invocation<'_>, kind: Kind) -> Result<i32
         Ok(args) => args,
         Err(e) => return t.cx.arg_error(&e),
     };
-    let key = t.cx.arg("node").to_ascii_lowercase();
+    let key = match checked_key(&t) {
+        Ok(key) => key,
+        Err(reply) => return reply,
+    };
     let node = Node::permission(&key, args.value).in_context(args.context.clone());
     match t.cx.svc().set_node(&t.holder, node, TempMode::Replace) {
         Ok(outcome) => report_set(
@@ -260,7 +294,10 @@ fn permission_settemp(perms: &Perms, inv: &Invocation<'_>, kind: Kind) -> Result
         Ok(args) => args,
         Err(e) => return t.cx.arg_error(&e),
     };
-    let key = t.cx.arg("node").to_ascii_lowercase();
+    let key = match checked_key(&t) {
+        Ok(key) => key,
+        Err(reply) => return reply,
+    };
     let expiry = now_ms().saturating_add(args.duration_ms);
     let node = Node::permission(&key, args.value)
         .in_context(args.context.clone())
@@ -315,24 +352,43 @@ fn permission_check(perms: &Perms, inv: &Invocation<'_>, kind: Kind) -> Result<i
     check_report(&t, &t.cx.arg("node"), &context)
 }
 
-/// Explains a permission check of a holder.
+/// Explains a permission check of a holder. For an online user it adds what the server itself
+/// decides (provider plus operator level), which is what counts when a command runs.
 pub fn check_report(t: &Target<'_, '_>, node: &str, context: &ContextSet) -> Result<i32> {
     match t.cx.svc().explain(&t.holder, node, context) {
         Err(e) => t.cx.error(&e),
         Ok(found) => {
-            let node = found.node.as_str();
-            let matched = found.matched_key.as_deref().unwrap_or(node);
+            let shown = found.node.as_str();
+            let matched = found.matched_key.as_deref().unwrap_or(shown);
             let source = found.source.as_deref().unwrap_or("-");
-            match found.result {
+            let status = match found.result {
                 Some(true) => {
-                    t.cx.done(Msg::CheckAllowed, &[node, &t.label, matched, source])
+                    t.cx.done(Msg::CheckAllowed, &[shown, &t.label, matched, source])
                 }
                 Some(false) => {
-                    t.cx.done(Msg::CheckDenied, &[node, &t.label, matched, source])
+                    t.cx.done(Msg::CheckDenied, &[shown, &t.label, matched, source])
                 }
-                None => t.cx.done(Msg::CheckUnset, &[node, &t.label]),
-            }
+                None => t.cx.done(Msg::CheckUnset, &[shown, &t.label]),
+            }?;
+            server_decision(t, shown)?;
+            Ok(status)
         }
+    }
+}
+
+/// Says what the server decides for an online user: the answer of `Player::has_permission`.
+/// Nothing is said for groups and offline users.
+fn server_decision(t: &Target<'_, '_>, node: &str) -> Result<()> {
+    let Some(uuid) = t.uuid else {
+        return Ok(());
+    };
+    if t.cx.svc().view(uuid).is_none() {
+        return Ok(());
+    }
+    match Player::new(u128_to_uuid(uuid)).has_permission(node) {
+        Ok(true) => t.cx.say(Msg::CheckServerAllowed, &[&t.label, node]),
+        Ok(false) => t.cx.say(Msg::CheckServerDenied, &[&t.label, node]),
+        Err(_) => Ok(()),
     }
 }
 
@@ -380,7 +436,7 @@ pub(super) fn list_or_empty(t: &Target<'_, '_>, header: Msg, lines: &[String]) -
 /// `group` as the alias for users).
 pub fn parent_tree(kind: Kind, name: &str) -> Command<Perms> {
     let parent = || group_argument("parent");
-    Command::<Perms>::literal(name)
+    container(name, kind, "parent")
         .then(gated("add", kind, "parent.add").then(optional_tail(
             parent(),
             Tail::Context,
@@ -533,4 +589,52 @@ fn parent_info(perms: &Perms, inv: &Invocation<'_>, kind: Kind) -> Result<i32> {
         })
         .collect();
     list_or_empty(&t, Msg::ParentInfoHeader, &lines)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_permissions_pass_in_lower_case() {
+        for (typed, key) in [
+            ("a.b", "a.b"),
+            ("Minecraft.Command.GAMEMODE", "minecraft.command.gamemode"),
+            ("  spaced.node  ", "spaced.node"),
+            ("*", "*"),
+            ("a.*", "a.*"),
+            ("a..b", "a..b"),
+            ("true", "true"),
+            ("group", "group"),
+            ("group.", "group."),
+            ("meta.only", "meta.only"),
+            ("prefix.x.y", "prefix.x.y"),
+            ("weight.x", "weight.x"),
+            ("weightless.5", "weightless.5"),
+            ("soulshale:x", "soulshale:x"),
+        ] {
+            assert_eq!(plain_permission_key(typed).as_deref(), Ok(key), "{typed}");
+        }
+        let long = "a".repeat(300);
+        assert_eq!(plain_permission_key(&long).as_deref(), Ok(long.as_str()));
+    }
+
+    #[test]
+    fn keys_with_their_own_meaning_are_refused_with_a_pointer() {
+        for (typed, hint) in [
+            ("group.admin", "parent add"),
+            ("GROUP.Admin", "parent add"),
+            ("prefix.1.x", "prefix add"),
+            ("prefix.-5.&cHi", "prefix add"),
+            ("suffix.1.x", "suffix add"),
+            ("meta.a.b", "meta set"),
+            ("weight.5", "setweight"),
+            ("weight.-5", "setweight"),
+            ("displayname.x", "setdisplayname"),
+            ("displayname.", "setdisplayname"),
+        ] {
+            let err = plain_permission_key(typed).expect_err(typed);
+            assert!(err.contains(hint), "{typed}: {err}");
+        }
+    }
 }

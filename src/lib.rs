@@ -23,6 +23,7 @@ pub mod service;
 mod settings;
 mod state;
 pub mod storage;
+mod text;
 
 use std::sync::Arc;
 
@@ -58,6 +59,7 @@ impl Plugin for Perms {
         };
 
         lifecycle::register(load)?;
+        lifecycle::register_refresh(perms.service.clone());
         lifecycle::schedule_expiry(&perms)?;
         if settings.provider_enabled() {
             provider::register(load, perms.service.clone())?;

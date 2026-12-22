@@ -5,7 +5,7 @@ use soulshale_plugin::prelude::*;
 
 use super::args::{Cx, Kind, Target, now_ms, parse_value_tail, parse_value_temp_tail};
 use super::holder::{
-    Tail, context_tail, extras, gated, key_argument, leaf, list_or_empty, optional_tail,
+    Tail, container, context_tail, extras, gated, key_argument, leaf, list_or_empty, optional_tail,
     report_removed, report_set, required_tail, start,
 };
 use crate::lang::Msg;
@@ -18,7 +18,7 @@ use crate::state::Perms;
 
 /// `meta set|unset|settemp|info`.
 pub fn meta_tree(kind: Kind) -> Command<Perms> {
-    Command::<Perms>::literal("meta")
+    container("meta", kind, "meta")
         .then(gated("set", kind, "meta.set").then(required_tail(
             key_argument(),
             Tail::Value,
@@ -55,6 +55,19 @@ fn clear_meta_key(t: &Target<'_, '_>, key: &str, context: &ContextSet) -> Result
     Ok(removed)
 }
 
+/// Checks a meta value before anything is removed: no control characters and a key
+/// `meta.<key>.<value>` within the key limit.
+pub fn meta_value_check(key: &str, value: &str) -> Result<(), TextError> {
+    if key.chars().chain(value.chars()).any(char::is_control) {
+        return Err(TextError::Control);
+    }
+    let room = MAX_KEY_BYTES.saturating_sub(Node::meta(key, "").key.len());
+    if value.len() > room {
+        return Err(TextError::TooLong(room));
+    }
+    Ok(())
+}
+
 fn meta_key_error(t: &Target<'_, '_>, key: &str) -> Option<Result<i32>> {
     key.contains('.')
         .then(|| t.cx.fail(Msg::Error, &["meta keys cannot contain '.'"]))
@@ -71,6 +84,9 @@ fn meta_set(perms: &Perms, inv: &Invocation<'_>, kind: Kind) -> Result<i32> {
     let key = t.cx.arg("key").to_ascii_lowercase();
     if let Some(reply) = meta_key_error(&t, &key) {
         return reply;
+    }
+    if let Err(e) = meta_value_check(&key, &value) {
+        return text_error(&t, &e);
     }
     if let Err(e) = clear_meta_key(&t, &key, &context) {
         return t.cx.fail(Msg::Error, &[&e]);
@@ -93,6 +109,9 @@ fn meta_settemp(perms: &Perms, inv: &Invocation<'_>, kind: Kind) -> Result<i32> 
     let key = t.cx.arg("key").to_ascii_lowercase();
     if let Some(reply) = meta_key_error(&t, &key) {
         return reply;
+    }
+    if let Err(e) = meta_value_check(&key, &value) {
+        return text_error(&t, &e);
     }
     let expiry = now_ms().saturating_add(duration);
     let node = Node::meta(&key, &value)
@@ -172,7 +191,7 @@ pub fn chat_tree(kind: Kind, suffix: bool) -> Command<Perms> {
         )
     };
     let text = || Command::<Perms>::argument("text", ArgType::GreedyString);
-    Command::<Perms>::literal(name)
+    container(name, kind, name)
         .then(gated("add", kind, &format!("{name}.add")).then(
             weight().then(text().executes(move |p, _, i| chat_write(p, i, kind, suffix, false))),
         ))
@@ -209,6 +228,50 @@ fn chat_entry(node: &Node, suffix: bool) -> Option<(i32, &str)> {
     }
 }
 
+/// The longest node key the service stores, in bytes (mirrors the limit of `set_node`).
+const MAX_KEY_BYTES: usize = 256;
+
+/// Why the text of a prefix or suffix is refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TextError {
+    Empty,
+    /// More bytes than fit in a node key; carries how many the text may have.
+    TooLong(usize),
+    Control,
+}
+
+/// The text of a prefix or suffix of `weight`: trimmed, not empty, free of control characters
+/// and short enough that the whole key `prefix.<weight>.<text>` stays within the key limit
+/// (which is below the 256 characters the chat shows). `&` codes pass unchanged.
+pub fn chat_text(raw: &str, weight: i32, suffix: bool) -> Result<String, TextError> {
+    let text = raw.trim();
+    if text.is_empty() {
+        return Err(TextError::Empty);
+    }
+    if text.chars().any(char::is_control) {
+        return Err(TextError::Control);
+    }
+    let header = if suffix {
+        Node::suffix(weight, "")
+    } else {
+        Node::prefix(weight, "")
+    };
+    let room = MAX_KEY_BYTES.saturating_sub(header.key.len());
+    if text.len() > room {
+        return Err(TextError::TooLong(room));
+    }
+    Ok(text.to_owned())
+}
+
+/// The reply for a refused text.
+fn text_error(t: &Target<'_, '_>, error: &TextError) -> Result<i32> {
+    match error {
+        TextError::Empty => t.cx.fail(Msg::ChatTextEmpty, &[]),
+        TextError::TooLong(room) => t.cx.fail(Msg::ChatTextTooLong, &[&room.to_string()]),
+        TextError::Control => t.cx.fail(Msg::ChatTextInvalid, &[]),
+    }
+}
+
 fn chat_write(
     perms: &Perms,
     inv: &Invocation<'_>,
@@ -220,7 +283,10 @@ fn chat_write(
         return Ok(0);
     };
     let weight = i32::try_from(inv.int("weight").unwrap_or(0)).unwrap_or(0);
-    let text = t.cx.arg("text").trim().to_owned();
+    let text = match chat_text(&t.cx.arg("text"), weight, suffix) {
+        Ok(text) => text,
+        Err(e) => return text_error(&t, &e),
+    };
     if replace {
         let own = match t.cx.svc().own_nodes(&t.holder) {
             Ok(own) => own,
@@ -276,4 +342,87 @@ fn chat_remove(perms: &Perms, inv: &Invocation<'_>, kind: Kind, suffix: bool) ->
     }
     let thing = format!("{} {weight}", chat_word(&t.cx, suffix));
     report_removed(&t, &thing, &ContextSet::global(), removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chat_text_is_trimmed_and_kept_as_typed() {
+        assert_eq!(
+            chat_text("  &c[Admin] ", 10, false).as_deref(),
+            Ok("&c[Admin]")
+        );
+        assert_eq!(
+            chat_text("&#ff00ff<x>{0}", 0, true).as_deref(),
+            Ok("&#ff00ff<x>{0}")
+        );
+        assert_eq!(chat_text("a.b.c", -5, false).as_deref(), Ok("a.b.c"));
+    }
+
+    #[test]
+    fn chat_text_refuses_empty_and_control_characters() {
+        for blank in ["", "   ", "\t"] {
+            assert_eq!(chat_text(blank, 1, false), Err(TextError::Empty));
+        }
+        for bad in ["a\nb", "a\0b", "a\u{7}b", "a\u{85}b"] {
+            assert_eq!(chat_text(bad, 1, false), Err(TextError::Control), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn chat_text_is_capped_so_the_key_fits() {
+        let at_most = |weight: i32, suffix: bool| -> usize {
+            match chat_text(&"x".repeat(1000), weight, suffix) {
+                Err(TextError::TooLong(room)) => room,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(at_most(1, false), 256 - "prefix.1.".len());
+        assert_eq!(at_most(i32::MIN, true), 256 - "suffix.-2147483648.".len());
+        for (weight, suffix) in [(0, false), (i32::MAX, true), (i32::MIN, false)] {
+            let room = at_most(weight, suffix);
+            let text = "y".repeat(room);
+            let ok = chat_text(&text, weight, suffix).expect("fits");
+            let node = if suffix {
+                Node::suffix(weight, &ok)
+            } else {
+                Node::prefix(weight, &ok)
+            };
+            assert_eq!(node.key.len(), 256);
+            assert!(chat_text(&format!("{text}y"), weight, suffix).is_err());
+        }
+        // Multi-byte text counts in bytes: the key limit is in bytes too.
+        let umlauts = "\u{e4}".repeat(200);
+        assert!(matches!(
+            chat_text(&umlauts, 1, false),
+            Err(TextError::TooLong(_))
+        ));
+    }
+
+    #[test]
+    fn meta_values_are_checked_before_anything_is_removed() {
+        assert_eq!(meta_value_check("rank", "vip"), Ok(()));
+        assert_eq!(meta_value_check("rank", "a\u{7}"), Err(TextError::Control));
+        assert_eq!(meta_value_check("ra\u{7}nk", "a"), Err(TextError::Control));
+        let room = 256 - "meta.rank.".len();
+        assert_eq!(meta_value_check("rank", &"v".repeat(room)), Ok(()));
+        assert_eq!(
+            meta_value_check("rank", &"v".repeat(room + 1)),
+            Err(TextError::TooLong(room))
+        );
+    }
+
+    #[test]
+    fn meta_keys_with_dots_are_refused_values_may_have_them() {
+        let node = Node::meta("rank", "a.b");
+        assert_eq!(
+            node.kind(),
+            NodeKind::Meta {
+                key: "rank",
+                value: "a.b"
+            }
+        );
+    }
 }

@@ -1,10 +1,13 @@
 //! Joining, leaving, world changes and the sweep of expired nodes.
 
+use std::sync::Arc;
+
 use soulshale_plugin::prelude::*;
-use soulshale_plugin::{Owner, scheduler};
+use soulshale_plugin::{ErrorCode, Owner, scheduler, update};
 
 use crate::model::ContextSet;
-use crate::state::{Perms, uuid_to_u128};
+use crate::service::{Change, PermsService};
+use crate::state::{Perms, u128_to_uuid, uuid_to_u128};
 
 /// The context a player is in right now.
 ///
@@ -27,6 +30,9 @@ pub fn register(load: &mut Load<Perms>) -> Result<()> {
         {
             soulshale_plugin::error!("could not load the permissions of {}: {error}", e.name());
         }
+        // The client's command tree was built before the player's view existed: send it again
+        // one tick later, when the player already has its tree.
+        refresh_trees(vec![uuid_to_u128(e.player())], 1);
         Ok(())
     })?;
     load.on::<event::PlayerLeave>().handle(|perms, _, e| {
@@ -34,6 +40,48 @@ pub fn register(load: &mut Load<Perms>) -> Result<()> {
         Ok(())
     })?;
     Ok(())
+}
+
+/// The players whose command tree a change makes stale: the changed user if it is online, or
+/// everybody online for a group or global change.
+pub fn players_to_refresh(change: &Change, online: &[u128]) -> Vec<u128> {
+    match change {
+        Change::User(uuid) => online.iter().copied().filter(|u| u == uuid).collect(),
+        Change::Group(_) | Change::Everyone => online.to_vec(),
+    }
+}
+
+/// Sends the players their command tree again on the global owner (the host call is
+/// `[global]`), after `delay` ticks. A player that is already gone is not an error.
+pub fn refresh_trees(players: Vec<u128>, delay: u64) {
+    if players.is_empty() {
+        return;
+    }
+    let scheduled = scheduler::run_on(Owner::Global, delay, move |_| {
+        for player in players {
+            match update(u128_to_uuid(player)) {
+                Ok(()) => {}
+                Err(error) if error.code() == ErrorCode::NotFound => {}
+                Err(error) => {
+                    soulshale_plugin::debug!("could not refresh a command tree: {error}");
+                }
+            }
+        }
+        Ok(())
+    });
+    if let Err(error) = scheduled {
+        soulshale_plugin::debug!("could not schedule a command tree refresh: {error}");
+    }
+}
+
+/// Refreshes the command trees whenever permissions change (groups, nodes, `reload`,
+/// `import`, editor edits). The listener may run on any thread, so it only schedules.
+pub fn register_refresh(service: Arc<PermsService>) {
+    let for_listener = service.clone();
+    service.on_change(Box::new(move |change| {
+        let players = players_to_refresh(change, &for_listener.online_uuids());
+        refresh_trees(players, 0);
+    }));
 }
 
 /// Removes expired nodes every few seconds.
@@ -53,4 +101,36 @@ pub fn schedule_expiry(perms: &Perms) -> Result<()> {
         },
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_user_change_refreshes_that_user_only() {
+        assert_eq!(players_to_refresh(&Change::User(2), &[1, 2, 3]), [2]);
+    }
+
+    #[test]
+    fn a_user_change_of_an_offline_user_refreshes_nobody() {
+        assert!(players_to_refresh(&Change::User(9), &[1, 2, 3]).is_empty());
+    }
+
+    #[test]
+    fn a_group_change_refreshes_everybody() {
+        let group = Change::Group("admin".into());
+        assert_eq!(players_to_refresh(&group, &[1, 2, 3]), [1, 2, 3]);
+    }
+
+    #[test]
+    fn a_global_change_refreshes_everybody() {
+        assert_eq!(players_to_refresh(&Change::Everyone, &[4, 5]), [4, 5]);
+    }
+
+    #[test]
+    fn nobody_online_means_nothing_to_refresh() {
+        assert!(players_to_refresh(&Change::Everyone, &[]).is_empty());
+        assert!(players_to_refresh(&Change::Group("x".into()), &[]).is_empty());
+    }
 }
