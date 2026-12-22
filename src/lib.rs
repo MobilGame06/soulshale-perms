@@ -65,11 +65,7 @@ impl Plugin for Perms {
         if settings.provider_enabled() {
             provider::register(load, perms.service.clone())?;
         }
-        integration::register(
-            load,
-            perms.service.clone(),
-            settings.luckperms_placeholders(),
-        )?;
+        integration::register(load, perms.service.clone())?;
         chat::register(load, perms.service.clone())?;
         lang::register(load)?;
         commands::register(load)?;

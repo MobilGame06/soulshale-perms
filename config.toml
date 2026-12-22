@@ -30,9 +30,3 @@ enabled = true
 luckperms_editor_url = "https://luckperms.net/editor/"
 # The host the data is uploaded to and downloaded from (bytebin).
 luckperms_bytebin_url = "https://usercontent.luckperms.net/"
-
-[integration]
-# Also answer `%luckperms_...%` placeholders, with the names of the LuckPerms placeholder
-# expansion, next to the `%perms_...%` ones. A placeholder host resolves both for whoever
-# asks. Read when the server starts.
-luckperms_placeholders = true

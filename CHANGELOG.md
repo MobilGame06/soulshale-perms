@@ -21,9 +21,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Prefixes and suffixes with weights, rendered in the chat line.
 - Permission provider for every plugin and command a player runs, and a groups provider and
   placeholders (`perms` namespace) for other plugins.
-- LuckPerms-compatible placeholders (`%luckperms_...%`: prefix, suffix, meta, context, groups,
-  weights, permission checks, expiry times, tracks and prefix elements), switched by
-  `integration.luckperms_placeholders` (default true).
+- Placeholders in one namespace, `%perms_...%`: prefix, suffix, meta, context, groups, weights,
+  permission checks, expiry times, tracks and prefix elements, with the names of the LuckPerms
+  placeholder expansion plus a few extensions. `group` and `primary_group` (= `primary_group_name`)
+  and `has_<node>` (= `has_permission_<node>`) are documented aliases. Where the two names ever
+  differed, the LuckPerms semantics apply: `has_<node>` is true only for a node the player itself
+  holds, with no wildcards and no inheritance (`check_permission_<node>` is the full check). There
+  is no `luckperms` namespace and no `integration.luckperms_placeholders` setting; Paper scripts
+  written for `%luckperms_...%` need to be renamed to `%perms_...%`.
 - `/perms` (aliases `/sperms` and `/lp`) with help, search, check, verbose checks, reload, export, import,
   backup and editor commands, in English and German.
 - LuckPerms editor bridge: `/perms editor` uploads the groups, tracks, online players and the
@@ -34,6 +39,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   plugin's command nodes, and the nodes that groups hold.
 - JSON storage with atomic writes, quarantine of corrupt files, manual backups, export and import.
 - Expiry sweep for temporary entries.
-- `docs/PLACEHOLDERS.md`: every placeholder of the `perms` and `luckperms` namespaces, with
+- `docs/PLACEHOLDERS.md`: every placeholder of the `perms` namespace, with
   parameters, return values, edge cases and examples; the README links to it.
 - Permission nodes `soulshale-perms.*` for every command, all defaulting to operators.

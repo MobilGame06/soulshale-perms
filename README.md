@@ -262,12 +262,6 @@ enabled = true
 luckperms_editor_url = "https://luckperms.net/editor/"
 # The host the data is uploaded to and downloaded from (bytebin).
 luckperms_bytebin_url = "https://usercontent.luckperms.net/"
-
-[integration]
-# Also answer `%luckperms_...%` placeholders, with the names of the LuckPerms placeholder
-# expansion, next to the `%perms_...%` ones. A placeholder host resolves both for whoever
-# asks. Read when the server starts.
-luckperms_placeholders = true
 ```
 
 `config.toml` is read when the server starts. `/perms reload` rereads groups and tracks from
@@ -390,19 +384,20 @@ Groups provider (Soulshale SDK `GroupsProvider`, service `soulshale.services` 1.
 group and the groups of a player (primary first), all group names, and the prefix, suffix and meta
 of a player or a group.
 
-Placeholders: two namespaces, `perms` (`%perms_<name>%`: prefix, suffix, primary group, groups,
-`meta_<key>` and `has_<node>`) and `luckperms` (`%luckperms_<name>%`: the names of the LuckPerms
-placeholder expansion plus a few extensions), registered when `integration.luckperms_placeholders`
-is true. Both are about a player: for an offline player or a server-wide call they are
-unresolved, and a missing value (no prefix, unset meta, unknown group or track, no expiry) is empty
-text, not unresolved. Prefixes and suffixes are returned as raw `&` text, cleaned like in chat.
-`world` and `gamemode` contexts are not applied yet (see Limitations).
+Placeholders: one namespace, `perms` (`%perms_<name>%`): the names of the LuckPerms placeholder
+expansion (prefix, suffix, meta, context, groups, weights, permission checks, expiry times, tracks
+and prefix elements) plus a few extensions, and the aliases `group` and `primary_group`
+(= `primary_group_name`) and `has_<node>` (= `has_permission_<node>`). Everything is about a
+player: for an offline player or a server-wide call they are unresolved, and a missing value (no
+prefix, unset meta, unknown group or track, no expiry) is empty text, not unresolved. Prefixes and
+suffixes are returned as raw `&` text, cleaned like in chat. `world` and `gamemode` contexts are
+not applied yet (see Limitations).
 
 Every form, with its parameters, return value, edge cases and an example, is in
 [docs/PLACEHOLDERS.md](docs/PLACEHOLDERS.md).
 
 Placeholders are resolved by the host's placeholder service. `soulshale-placeholders` is optional:
-this plugin never depends on it, and the host resolves `%perms_...%` and `%luckperms_...%` for
+this plugin never depends on it, and the host resolves `%perms_...%` for
 whoever asks, with or without that plugin installed. Nested `{}` placeholders and formatting need
 that optional plugin.
 

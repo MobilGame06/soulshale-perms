@@ -1,7 +1,9 @@
-//! The `luckperms` placeholder namespace: LuckPerms-compatible answers for `%luckperms_...%`,
-//! computed from this plugin's data. The registration lives in [`crate::integration`].
+//! The `perms` placeholder namespace: the answers for `%perms_...%`, computed from this
+//! plugin's data. The registration lives in [`crate::integration`].
 //!
-//! The list of names follows the LuckPerms PlaceholderAPI expansion. The exact value rules of
+//! The list of names follows the LuckPerms PlaceholderAPI expansion, plus a few extensions and
+//! the aliases `group`, `primary_group` (= `primary_group_name`) and `has_<node>`
+//! (= `has_permission_<node>`). The exact value rules of
 //! the original resolver could not be verified, so these choices were made and are documented
 //! in the README:
 //!
@@ -35,8 +37,8 @@ fn flag(value: bool) -> Option<String> {
     Some(value.to_string())
 }
 
-/// The value of `%luckperms_<params>%` for a player, `None` for an unknown placeholder.
-pub(crate) fn luckperms_placeholder(
+/// The value of `%perms_<params>%` for a player, `None` for an unknown placeholder.
+pub(crate) fn placeholder(
     service: &PermsService,
     player: Option<u128>,
     params: &str,
@@ -65,7 +67,7 @@ pub(crate) fn luckperms_placeholder(
                 .map(clean_decoration)
                 .unwrap_or_default(),
         ),
-        "primary_group_name" => Some(view.primary_group.clone()),
+        "primary_group_name" | "group" | "primary_group" => Some(view.primary_group.clone()),
         "groups" => Some(view.groups.join(", ")),
         "inherited_groups" => {
             let direct = ctx.direct_groups();
@@ -169,6 +171,14 @@ impl Ctx<'_> {
         }
         if let Some(group) = argument(params, "group_suffix_") {
             return Some(self.group_decoration(group, false));
+        }
+        // Alias `has_<node>` = `has_permission_<node>`; the longer `has_` names above
+        // (also with an empty argument) are never read as a node.
+        if !params.starts_with("has_permission_")
+            && !params.starts_with("has_groups_on_track_")
+            && let Some(node) = argument(params, "has_")
+        {
+            return flag(self.own_permission(node).is_some_and(|(value, _)| value));
         }
         None
     }
@@ -525,7 +535,7 @@ mod tests {
     }
 
     fn get(service: &PermsService, params: &str) -> Option<String> {
-        luckperms_placeholder(service, Some(U), params)
+        placeholder(service, Some(U), params)
     }
 
     #[test]
@@ -671,11 +681,46 @@ mod tests {
     #[test]
     fn unresolved_cases() {
         let (s, _) = fixture();
-        assert_eq!(luckperms_placeholder(&s, None, "prefix"), None);
-        assert_eq!(luckperms_placeholder(&s, Some(99), "prefix"), None);
+        assert_eq!(placeholder(&s, None, "prefix"), None);
+        assert_eq!(placeholder(&s, Some(99), "prefix"), None);
         assert_eq!(get(&s, ""), None);
         assert_eq!(get(&s, "nope"), None);
         assert_eq!(get(&s, &"x".repeat(1_000_000)), None);
         assert_eq!(get(&s, &format!("meta_{}", "k".repeat(300))), None);
+    }
+
+    #[test]
+    fn aliases_answer_like_their_canonical_names() {
+        let (s, _) = fixture();
+        assert_eq!(get(&s, "group"), get(&s, "primary_group_name"));
+        assert_eq!(get(&s, "primary_group"), get(&s, "primary_group_name"));
+        assert_eq!(get(&s, "GROUP").as_deref(), Some("default"));
+        // `has_<node>` is `has_permission_<node>`: the player's own node only, no wildcards.
+        assert_eq!(get(&s, "has_own.perm").as_deref(), Some("true"));
+        assert_eq!(get(&s, "has_kick").as_deref(), Some("false"));
+        assert_eq!(get(&s, "has_ban.x").as_deref(), Some("false"));
+        assert_eq!(get(&s, "has_*").as_deref(), Some("false"));
+        assert_eq!(get(&s, "has_\u{e4}\u{1F600}").as_deref(), Some("false"));
+        assert_eq!(get(&s, "has_"), None);
+        // The longer `has_` names with an empty argument stay unresolved.
+        assert_eq!(get(&s, "has_permission_"), None);
+        assert_eq!(get(&s, "has_groups_on_track_"), None);
+        // `has_permission_<node>` is not read as the alias for the node `permission_<node>`.
+        assert_eq!(get(&s, "has_permission_own.perm").as_deref(), Some("true"));
+        assert_eq!(
+            get(&s, "has_groups_on_track_staff").as_deref(),
+            Some("true")
+        );
+    }
+
+    #[test]
+    fn whitespace_unknown_and_oversized_input() {
+        let (s, _) = fixture();
+        assert_eq!(get(&s, "group_prefix_mod").as_deref(), Some("&a[Mod] "));
+        assert_eq!(get(&s, " Prefix ").as_deref(), Some("&c[Admin] "));
+        assert_eq!(get(&s, "prefixx"), None);
+        assert_eq!(get(&s, &format!("has_{}", "k".repeat(300))), None);
+        assert_eq!(placeholder(&s, Some(8), "groups"), None);
+        assert_eq!(placeholder(&s, None, "groups"), None);
     }
 }
