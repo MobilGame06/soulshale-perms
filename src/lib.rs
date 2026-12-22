@@ -9,6 +9,7 @@
 pub mod error;
 pub mod model;
 pub mod resolve;
+pub mod service;
 pub mod storage;
 
 use soulshale_plugin::prelude::*;
