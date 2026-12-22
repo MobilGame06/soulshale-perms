@@ -205,32 +205,23 @@ messages! {
         "<white>{0}<green> Gruppen, <white>{1}<green> Stufenleitern und <white>{2}<green> Spieler aus <white>{3}<green> importiert.",
     }
     BackupDone { "<green>Backup written to <white>{0}<green> ({1} old backups removed).", "<green>Backup nach <white>{0}<green> geschrieben ({1} alte Backups entfernt)." }
-    EditorLink {
-        "<green>Web editor, one-time link: <click:open_url:'{0}'><aqua><u>{0}</u></aqua></click>",
-        "<green>Web-Editor, Einmal-Link: <click:open_url:'{0}'><aqua><u>{0}</u></aqua></click>",
+    EditorDisabled {
+        "<red>The LuckPerms editor is disabled (editor.enabled = false in the config).",
+        "<red>Der LuckPerms-Editor ist abgeschaltet (editor.enabled = false in der Config).",
     }
-    EditorUnavailable { "<red>The web editor is not available: {0}", "<red>Der Web-Editor ist nicht verfügbar: {0}" }
-    EditorBadMode {
-        "<red>Unknown editor <white>{0}<red>. Use <white>builtin<red> or <white>luckperms<red>.",
-        "<red>Unbekannter Editor <white>{0}<red>. Nutze <white>builtin<red> oder <white>luckperms<red>.",
-    }
-    EditorLpDisabled {
-        "<red>The LuckPerms editor is disabled (editor.luckperms = false in the config).",
-        "<red>Der LuckPerms-Editor ist abgeschaltet (editor.luckperms = false in der Config).",
-    }
-    EditorLpUploading {
+    EditorUploading {
         "<yellow>Uploading {0} groups, {1} tracks and {2} online players with their permissions to <white>{3}<yellow>. Anyone with the link can read them.",
         "<yellow>Lade {0} Gruppen, {1} Stufenleitern und {2} Spieler online mit ihren Berechtigungen zu <white>{3}<yellow> hoch. Jeder mit dem Link kann sie lesen.",
     }
-    EditorLpLink {
+    EditorLink {
         "<green>LuckPerms editor: <click:open_url:'{0}'><aqua><u>{0}</u></aqua></click>",
         "<green>LuckPerms-Editor: <click:open_url:'{0}'><aqua><u>{0}</u></aqua></click>",
     }
-    EditorLpHint {
+    EditorHint {
         "<gray>Save in the editor, then run <white>/perms applyedits CODE<gray> with the code it shows.",
         "<gray>Speichere im Editor und führe dann <white>/perms applyedits CODE<gray> mit dem angezeigten Code aus.",
     }
-    EditorLpFailed { "<red>The upload failed: {0}", "<red>Der Upload ist fehlgeschlagen: {0}" }
+    EditorFailed { "<red>The upload failed: {0}", "<red>Der Upload ist fehlgeschlagen: {0}" }
     ApplyBadCode { "<red><white>{0}<red> is not a valid editor code.", "<red><white>{0}<red> ist kein gültiger Editor-Code." }
     ApplyBadFlag { "<red>Expected <white>--force<red>, got <white>{0}<red>.", "<red>Erwartet wurde <white>--force<red>, nicht <white>{0}<red>." }
     ApplyFetching { "<gray>Downloading the saved changes from <white>{0}<gray> ...", "<gray>Lade die gespeicherten Änderungen von <white>{0}<gray> herunter ..." }

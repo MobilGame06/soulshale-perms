@@ -1,6 +1,6 @@
 //! The permission service: the single owner of all mutable permission state.
 //!
-//! Everything else (commands, the web editor, the permission provider, the API for other
+//! Everything else (commands, the LuckPerms editor, the permission provider, the API for other
 //! plugins) talks to [`PermsService`]. It loads data through a [`Storage`], keeps groups and
 //! online users in memory, rebuilds a player's [`PlayerView`] whenever something that affects
 //! it changes, and saves every change right away.

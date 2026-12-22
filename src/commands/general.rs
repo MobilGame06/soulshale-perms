@@ -15,6 +15,7 @@ use crate::error::{PermsError, PermsResult};
 use crate::lang::{Lang, Msg, render};
 use crate::luckperms::apply::Report;
 use crate::luckperms::http::{UreqBytebin, host_of, valid_code};
+use crate::luckperms::known;
 use crate::luckperms::payload::Uploader;
 use crate::luckperms::{self, LpError};
 use crate::service::{VerboseEntry, format_uuid};
@@ -68,11 +69,7 @@ pub fn trees() -> Vec<Command<Perms>> {
             )),
         gated("import").then(run(file("file"), import)),
         run(gated("backup"), backup),
-        run(gated("editor"), editor).then(run(
-            Command::<Perms>::argument("mode", ArgType::Word)
-                .suggests(|_, _, req| Ok(starting_with(req.remaining(), owned(&EDITOR_MODES)))),
-            editor,
-        )),
+        run(gated("editor"), editor),
         gated("applyedits").then(
             run(
                 Command::<Perms>::argument("code", ArgType::Word),
@@ -335,9 +332,6 @@ fn backup(perms: &Perms, inv: &Invocation<'_>) -> Result<i32> {
     }
 }
 
-/// The choices of `/perms editor`.
-const EDITOR_MODES: [&str; 2] = ["builtin", "luckperms"];
-
 /// The most warning lines `applyedits` prints.
 const MAX_WARNING_LINES: usize = 7;
 
@@ -404,28 +398,11 @@ fn deliver(dest: Dest, lines: Vec<String>) {
     }
 }
 
+/// Uploads to the hosted LuckPerms editor on a background thread.
 fn editor(perms: &Perms, inv: &Invocation<'_>) -> Result<i32> {
     let cx = Cx::new(perms, inv);
-    let typed = cx.arg("mode").to_ascii_lowercase();
-    let mode = if typed.is_empty() {
-        perms.settings.editor_default()
-    } else {
-        typed
-    };
-    match mode.as_str() {
-        "builtin" => match crate::web::login_url(perms) {
-            Ok(url) => cx.done(Msg::EditorLink, &[&url]),
-            Err(e) => cx.fail(Msg::EditorUnavailable, &[&e.to_string()]),
-        },
-        "luckperms" => editor_luckperms(perms, &cx),
-        other => cx.fail(Msg::EditorBadMode, &[other]),
-    }
-}
-
-/// Uploads to the hosted LuckPerms editor on a background thread.
-fn editor_luckperms(perms: &Perms, cx: &Cx<'_, '_>) -> Result<i32> {
-    if !perms.settings.luckperms_enabled() {
-        return cx.fail(Msg::EditorLpDisabled, &[]);
+    if !perms.settings.editor_enabled() {
+        return cx.fail(Msg::EditorDisabled, &[]);
     }
     let bytebin_url = perms.settings.luckperms_bytebin_url();
     let editor_url = perms.settings.luckperms_editor_url();
@@ -441,7 +418,7 @@ fn editor_luckperms(perms: &Perms, cx: &Cx<'_, '_>) -> Result<i32> {
         _ => Uploader::console(),
     };
     cx.say(
-        Msg::EditorLpUploading,
+        Msg::EditorUploading,
         &[
             &data.groups.len().to_string(),
             &data.tracks.len().to_string(),
@@ -451,22 +428,35 @@ fn editor_luckperms(perms: &Perms, cx: &Cx<'_, '_>) -> Result<i32> {
     )?;
     let (lang, dest) = (cx.lang, Dest::of(sender));
     let sessions = perms.luckperms.clone();
-    let started = scheduler::run_async(move || {
-        let result = UreqBytebin::new(&bytebin_url).and_then(|client| {
-            luckperms::upload(&client, &sessions, &editor_url, &data, &uploader, now_ms())
+    // The server's command tree can only be read on the global owner; the upload itself then
+    // goes to a background thread.
+    let mut data = data;
+    let started = scheduler::run_on(Owner::Global, 0, move |_| {
+        data.known_permissions.extend(known::gather());
+        let uploaded = scheduler::run_async(move || {
+            let result = UreqBytebin::new(&bytebin_url).and_then(|client| {
+                luckperms::upload(&client, &sessions, &editor_url, &data, &uploader, now_ms())
+            });
+            let lines = match result {
+                Ok(done) => vec![
+                    render(lang, Msg::EditorLink, &[&done.url]),
+                    render(lang, Msg::EditorHint, &[]),
+                ],
+                Err(e) => vec![render(lang, Msg::EditorFailed, &[&e.to_string()])],
+            };
+            deliver(dest, lines);
         });
-        let lines = match result {
-            Ok(done) => vec![
-                render(lang, Msg::EditorLpLink, &[&done.url]),
-                render(lang, Msg::EditorLpHint, &[]),
-            ],
-            Err(e) => vec![render(lang, Msg::EditorLpFailed, &[&e.to_string()])],
-        };
-        deliver(dest, lines);
+        if let Err(e) = uploaded {
+            deliver(
+                dest,
+                vec![render(lang, Msg::EditorFailed, &[&e.to_string()])],
+            );
+        }
+        Ok(())
     });
     match started {
         Ok(_) => Ok(1),
-        Err(e) => cx.fail(Msg::EditorLpFailed, &[&e.to_string()]),
+        Err(e) => cx.fail(Msg::EditorFailed, &[&e.to_string()]),
     }
 }
 

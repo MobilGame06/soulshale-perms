@@ -183,9 +183,9 @@ const HELP: &[(&str, &str, &str)] = &[
         "Schreibt jetzt ein Backup",
     ),
     (
-        "/perms editor [builtin|luckperms]",
-        "Opens the built-in web editor or uploads to the LuckPerms editor",
-        "Öffnet den eingebauten Web-Editor oder lädt in den LuckPerms-Editor hoch",
+        "/perms editor",
+        "Uploads the permissions to the LuckPerms editor and prints its link",
+        "Lädt die Rechte in den LuckPerms-Editor hoch und gibt den Link aus",
     ),
     (
         "/perms applyedits <code> [--force]",

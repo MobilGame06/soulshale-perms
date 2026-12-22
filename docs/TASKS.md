@@ -1,7 +1,7 @@
 # soulshale-perms: tasks
 
 A LuckPerms-style permission plugin for Soulshale: groups, users, inheritance, temporary
-nodes, prefixes and suffixes, commands, a web editor and an API for other plugins.
+nodes, prefixes and suffixes, commands, a LuckPerms editor bridge and an API for other plugins.
 
 This file lists exactly what is built, in which order, and how each piece is accepted.
 Facts about the Soulshale SDK come from `docs/research/` (sources cited there).
@@ -35,7 +35,7 @@ P0 = must for 1.0, P1 = should, P2 = later. Syntax is our own: `/perms` (alias `
 | Tracks | create, delete, append, insert, remove, promote, demote | P1 |
 | Chat | prefix/suffix in chat and name tags (teams), tab list name | P0 |
 | Commands | console and in-game, tab completion, messages in en/de | P0 |
-| Web editor | `/perms editor` one-time link, JSON API, browser UI | P0 |
+| Web editor | ~~`/perms editor` one-time link, JSON API, browser UI~~ dropped: the LuckPerms editor bridge (`/perms editor`, `/perms applyedits`) replaced it | P0 |
 | Storage | JSON files, atomic writes, backup, export, import | P0 |
 | Storage | SQLite backend (optional feature `sql`) | P2 |
 | Provider | permission provider, groups provider, placeholders (`%perms_prefix%`, ...) | P0 |
@@ -74,7 +74,7 @@ src/
   chat.rs           chat renderer, scoreboard teams, tab list
   expiry.rs         scheduler task that removes expired nodes
   commands/         /perms tree: user.rs group.rs track.rs general.rs args.rs
-  web/              mod.rs (server), auth.rs, api.rs, assets/index.html
+  luckperms/        editor bridge: mod.rs, payload.rs, http.rs, apply.rs, known.rs
   api.rs            service table for other plugins
 ```
 
@@ -116,16 +116,16 @@ review). Every task ends with `cargo fmt`, `cargo clippy -D warnings`, `cargo te
 ### Phase 3: web and API
 | ID | Task | Who | Done when |
 |---|---|---|---|
-| T3.1 | `web/`: HTTP server on std/tiny_http, token + session auth, Host/Origin checks, JSON API over `PermsService`, graceful stop | S | API tests against a local port |
-| T3.2 | `web/assets/index.html`: single-file editor UI (groups, users, nodes, meta, temp nodes) | S | works in a browser |
+| T3.1 | ~~`web/`: HTTP server, token + session auth, Host/Origin checks, JSON API~~ dropped: the LuckPerms editor bridge replaced the built-in web editor | S | - |
+| T3.2 | ~~`web/assets/index.html`: single-file editor UI~~ dropped: the hosted LuckPerms editor is used instead | S | - |
 | T3.3 | `api.rs` + typed Rust client docs | S | example in README |
 
 ### Phase 4: quality and release
 | ID | Task | Who | Done when |
 |---|---|---|---|
-| T4.1 | README (English): install, commands, permissions, config, web editor, storage, API, limits | H | reviewed |
+| T4.1 | README (English): install, commands, permissions, config, LuckPerms editor, storage, API, limits | H | reviewed |
 | T4.2 | Test server run: load, create group, check provider, restart persistence | I | log verified |
-| T4.3 | Code review pass for correctness, security of the web part | S | findings fixed |
+| T4.3 | ~~Code review pass for correctness, security of the web part~~ dropped with the web editor | S | - |
 | T4.4 | Release workflow, CHANGELOG, tag (only on request) | I | dry run green |
 
 ## 5. Rules for every task

@@ -23,7 +23,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   placeholders (`perms` namespace) for other plugins.
 - `/perms` (alias `/sperms`) with help, search, check, verbose checks, reload, export, import,
   backup and editor commands, in English and German.
-- Web editor on loopback, with one-time login links, session cookies, and a JSON API.
+- LuckPerms editor bridge: `/perms editor` uploads the groups, tracks, online players and the
+  permission nodes of the server to the hosted LuckPerms editor and prints its link.
+- `/perms applyedits <code> [--force]` applies the changes saved in the LuckPerms editor as a
+  per-holder diff, with warnings for anything that cannot be applied.
+- Autocomplete for the LuckPerms editor from the server's command tree, Vanilla's and this
+  plugin's command nodes, and the nodes that groups hold.
 - JSON storage with atomic writes, quarantine of corrupt files, manual backups, export and import.
 - Expiry sweep for temporary entries.
 - Permission nodes `soulshale-perms.*` for every command, all defaulting to operators.

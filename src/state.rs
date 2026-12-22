@@ -9,8 +9,6 @@ use crate::settings::Settings;
 pub struct Perms {
     pub service: Arc<PermsService>,
     pub settings: Settings,
-    /// The running web editor, if any.
-    pub web: std::sync::Mutex<Option<crate::web::WebServer>>,
     /// The client language of every online player, for command messages.
     pub languages: std::sync::Mutex<crate::lang::Languages>,
     /// The uploads to the hosted LuckPerms editor made by this process.

@@ -1,6 +1,6 @@
 //! The hosted LuckPerms web editor, in its one-shot form.
 //!
-//! `/perms editor luckperms` uploads our groups, tracks and the online users to the public
+//! `/perms editor` uploads our groups, tracks and the online users to the public
 //! bytebin service of LuckPerms and gives the admin the link of the hosted editor. After the
 //! admin saved in the editor, `/perms applyedits <code>` downloads the saved document and
 //! applies it through the service. See `docs/research/06-luckperms-editor-protocol.md`.
@@ -8,12 +8,14 @@
 //! * [`payload`]: upload document and response document;
 //! * [`http`]: the HTTPS client behind the [`http::Bytebin`] trait;
 //! * [`apply`]: applying a saved document;
+//! * [`known`]: the permission nodes of the whole server for the editor's autocomplete;
 //! * this file: sessions and the steps that tie the parts together.
 //!
 //! Nothing here runs a socket, signs anything or hosts anything.
 
 pub mod apply;
 pub mod http;
+pub mod known;
 pub mod payload;
 
 use std::fmt;
@@ -299,6 +301,35 @@ mod tests {
         assert_eq!(doc["permissionHolders"].as_array().expect("array").len(), 2);
         assert_eq!(doc["permissionHolders"][1]["type"], "user");
         assert_eq!(doc["metadata"]["time"], 42);
+    }
+
+    #[test]
+    fn known_permissions_hold_the_nodes_of_the_whole_server() {
+        let svc = service();
+        let mut data = collect(&svc, vec!["soulshale-perms.command".to_owned()]);
+        data.known_permissions.extend(known::merge([
+            known::vanilla_nodes(),
+            known::soulshale_nodes(),
+            vec!["minecraft.command.gamemode".to_owned()],
+        ]));
+        let doc = payload::build_upload(&data, &Uploader::console(), 0, "test");
+        let known: Vec<&str> = doc["knownPermissions"]
+            .as_array()
+            .expect("array")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(known.contains(&"minecraft.command.gamemode"));
+        assert!(known.contains(&"soulshale.command.tps"));
+        assert!(known.contains(&"soulshale-perms.command"));
+        assert_eq!(
+            known
+                .iter()
+                .filter(|n| **n == "minecraft.command.gamemode")
+                .count(),
+            1
+        );
+        assert!(known.windows(2).all(|w| w[0] < w[1]));
     }
 
     #[test]

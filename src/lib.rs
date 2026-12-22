@@ -1,5 +1,5 @@
 //! Soulshale Perms: groups, users, inheritance, temporary nodes, prefixes and suffixes for a
-//! Soulshale server, with commands, a web editor and an API for other plugins.
+//! Soulshale server, with commands, the LuckPerms editor and an API for other plugins.
 //!
 //! The pure logic lives in [`model`], [`resolve`], [`storage`] and [`service`] and is unit
 //! tested without a server. The rest of the crate wires it to the plugin SDK:
@@ -23,7 +23,6 @@ pub mod service;
 mod settings;
 mod state;
 pub mod storage;
-mod web;
 
 use std::sync::Arc;
 
@@ -54,7 +53,6 @@ impl Plugin for Perms {
         let perms = Perms {
             service,
             settings,
-            web: std::sync::Mutex::new(None),
             languages: std::sync::Mutex::default(),
             luckperms: Arc::default(),
         };
@@ -69,23 +67,6 @@ impl Plugin for Perms {
         lang::register(load)?;
         commands::register(load)?;
         Ok(perms)
-    }
-
-    fn enable(&mut self, _ctx: &Ctx<'_>) -> Result<()> {
-        if self.settings.web_enabled() {
-            match web::start(self) {
-                Ok(server) => *state::lock(&self.web) = Some(server),
-                Err(error) => soulshale_plugin::error!("the web editor did not start: {error}"),
-            }
-        }
-        Ok(())
-    }
-
-    fn disable(&mut self, _ctx: &Ctx<'_>) -> Result<()> {
-        if let Some(server) = state::lock(&self.web).take() {
-            server.stop();
-        }
-        Ok(())
     }
 }
 

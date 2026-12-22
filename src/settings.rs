@@ -45,7 +45,7 @@ impl Settings {
         u64::try_from(seconds.clamp(1, 3600)).unwrap_or(10) * 20
     }
 
-    /// How many automatic backups to keep; 0 is off.
+    /// How many backups to keep when one is written; 0 is off.
     pub fn backups(&self) -> usize {
         let keep = self.0.int("general.backups").unwrap_or(10);
         usize::try_from(keep.clamp(0, 1000)).unwrap_or(10)
@@ -56,39 +56,9 @@ impl Settings {
         self.0.bool_or("provider.enabled", true)
     }
 
-    /// Whether the web editor runs.
-    pub fn web_enabled(&self) -> bool {
-        self.0.bool_or("web.enabled", true)
-    }
-
-    /// The address the web editor binds to.
-    pub fn web_bind(&self) -> String {
-        self.0.string_or("web.bind", "127.0.0.1")
-    }
-
-    /// The port of the web editor.
-    pub fn web_port(&self) -> u16 {
-        let port = self.0.int("web.port").unwrap_or(8765);
-        u16::try_from(port).ok().filter(|p| *p != 0).unwrap_or(8765)
-    }
-
-    /// Minutes a web login stays valid without activity.
-    pub fn web_session_minutes(&self) -> u64 {
-        let minutes = self.0.int("web.session_minutes").unwrap_or(60);
-        u64::try_from(minutes.clamp(1, 1440)).unwrap_or(60)
-    }
-
-    /// What `/perms editor` opens without an argument: `builtin` or `luckperms`.
-    pub fn editor_default(&self) -> String {
-        self.0
-            .string_or("editor.default", "builtin")
-            .trim()
-            .to_ascii_lowercase()
-    }
-
-    /// Whether `/perms editor luckperms` may upload to the hosted editor.
-    pub fn luckperms_enabled(&self) -> bool {
-        self.0.bool_or("editor.luckperms", true)
+    /// Whether `/perms editor` may upload to the hosted LuckPerms editor.
+    pub fn editor_enabled(&self) -> bool {
+        self.0.bool_or("editor.enabled", true)
     }
 
     /// The URL of the hosted LuckPerms editor.

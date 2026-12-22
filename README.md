@@ -2,8 +2,8 @@
 
 A LuckPerms-style permissions plugin for a [Soulshale](https://soulshale.org) server. It is a
 native Soulshale plugin written in Rust. Groups, users, inheritance, temporary permissions and
-ranks, prefixes and suffixes, a `/perms` command tree (in game and on the console), a web
-editor, and an API for other plugins.
+ranks, prefixes and suffixes, a `/perms` command tree (in game and on the console), a bridge to
+the hosted LuckPerms editor, and an API for other plugins.
 
 **Version 0.1.0**, built against Soulshale `0.1.0-beta.35` for Minecraft `26.4.1`. The plugin
 needs plugin API `1.0`.
@@ -29,8 +29,9 @@ needs plugin API `1.0`.
 - **Prefixes, suffixes and meta.** Each prefix or suffix has a weight; the highest weight wins
   (no stacking). Key-value meta is available to other plugins and placeholders.
 - **Chat.** Players with a prefix or suffix get it around their name in the chat line.
-- **Web editor.** A small browser UI on the server (loopback only by default), with a one-time
-  login link from `/perms editor`.
+- **LuckPerms editor.** `/perms editor` uploads the permission data to the hosted LuckPerms
+  editor and prints its link. `/perms applyedits <code>` brings the saved changes back. See
+  [The LuckPerms editor](#the-luckperms-editor).
 - **API for other plugins.** A groups provider (primary group, groups, prefix, suffix, meta) and
   placeholders under the `perms` namespace.
 - **Storage.** One JSON file per group, track and user, written atomically. Corrupt files are
@@ -114,7 +115,8 @@ at most once. `<duration>` is a number with the units `s`, `m`, `h`, `d`, `w`, c
 | `/perms export [file]` | writes all data to `exports/<file>.json` |
 | `/perms import <file>` | replaces all data with `exports/<file>.json` |
 | `/perms backup` | writes `backups/backup-<unix seconds>.json` now |
-| `/perms editor [builtin\|luckperms]` | a one-time link to the web editor (`builtin`, the default) or the LuckPerms editor (see below) |
+| `/perms editor` | uploads the permission data to the LuckPerms editor and prints its link (see below) |
+| `/perms applyedits <code> [--force]` | applies the changes saved in the LuckPerms editor (see below) |
 
 ### Groups
 
@@ -224,7 +226,7 @@ default to operators only.
 | `soulshale-perms.verbose` | `verbose` |
 | `soulshale-perms.info`, `soulshale-perms.reload` | `info`, `reload` |
 | `soulshale-perms.export`, `soulshale-perms.import`, `soulshale-perms.backup` | export, import, backup |
-| `soulshale-perms.editor` | `editor` |
+| `soulshale-perms.editor`, `soulshale-perms.applyedits` | `editor` (upload) and `applyedits` (apply the saved changes) |
 
 ## Configuration
 
@@ -250,77 +252,83 @@ enabled = true
 # Show prefixes and suffixes in the chat line.
 enabled = true
 
-[web]
-# The web editor. It listens on the bind address only; keep it on 127.0.0.1 unless you
-# put a reverse proxy with TLS in front of it.
+[editor]
+# `/perms editor` uploads the groups, tracks and the online players with their permissions
+# (and the known permission nodes of the server for the autocomplete) to the host named in
+# `luckperms_bytebin_url` and prints the link of the LuckPerms editor. Anyone with the link can
+# read the data. When false the command only answers that the editor is disabled.
 enabled = true
-bind = "127.0.0.1"
-port = 8765
-# Minutes a login stays valid without activity.
-session_minutes = 60
+# The hosted editor; the code of the upload is appended.
+luckperms_editor_url = "https://luckperms.net/editor/"
+# The host the data is uploaded to and downloaded from (bytebin).
+luckperms_bytebin_url = "https://usercontent.luckperms.net/"
 ```
 
 `config.toml` is read when the server starts. `/perms reload` rereads groups and tracks from
 disk; it does not reread the config.
 
 `general.server` is the context name used for `server=` nodes. It is lower-cased. `general.backups`
-limits how many backups `/perms backup` and the web editor keep; no backup is made automatically.
+limits how many backups `/perms backup` keeps; no backup is made automatically.
 
-### LuckPerms editor bridge
-
-Added with the LuckPerms editor bridge. The `[editor]` section chooses the editor that
-`/perms editor` opens, with the keys `default`, `luckperms`, `luckperms_editor_url` and
-`luckperms_bytebin_url`. See [The LuckPerms editor](#the-luckperms-editor).
-
-## Web editor
-
-`/perms editor` (console or a player with `soulshale-perms.editor`) prints a one-time login link to
-the built-in editor:
-
-```
-http://127.0.0.1:8765/login?token=<token>
-```
-
-Open the link exactly as it is printed, on the machine where the server runs or through a tunnel
-that keeps the same host and port. The token is valid for 5 minutes and can be used once. The
-browser then has a session cookie that lasts `session_minutes` without activity. The page edits
-groups, tracks, users, nodes, meta, prefixes and temporary entries, and runs the same JSON API
-that scripts can use (`docs/WEB-API.md`).
-
-Security model:
-
-- The server binds to `web.bind` (default `127.0.0.1`) and to no other address.
-- The login token is random (32 bytes), stored only as a SHA-256 hash, and used once.
-- The session cookie is `HttpOnly`, `SameSite=Strict` and `Path=/`. Sessions end after inactivity
-  and when the plugin restarts.
-- Every request must carry the `Host` header of the bind address and port. Requests that change
-  data must carry the header `X-Perms: 1`, and an `Origin`, if sent, must be the server's own.
-  This blocks cross-site requests from other web pages.
-- Bodies are limited to 1 MiB, headers to 16 KiB, and a request must arrive within 10 seconds.
-- No CORS headers are sent. Responses are `Cache-Control: no-store`, and the page's
-  `Content-Security-Policy` allows only its own inline script and style.
-
-Firewall: do not open the port. Keep `bind = "127.0.0.1"`. If the editor must be reached from
-other machines, put a reverse proxy with TLS in front of it on the server and keep the plugin on
-loopback. The `Host` check compares against the bind address, so the proxy must pass that host
-through; this setup has not been tested with this plugin.
+The `[editor]` keys are described in [The LuckPerms editor](#the-luckperms-editor).
 
 ## The LuckPerms editor
 
-Added with the LuckPerms editor bridge. `/perms editor [builtin|luckperms]` picks the editor:
+`/perms editor` (console or a player with `soulshale-perms.editor`) uploads the permission data
+to the hosted LuckPerms editor and prints its link. Open the link, edit, and save in the editor.
+Then run `/perms applyedits <code>` (with the code the editor shows), which needs
+`soulshale-perms.applyedits`.
 
-- `builtin` opens the web editor of this plugin. All data stays on the server.
-- `luckperms` opens the public LuckPerms web editor. For this, the plugin uploads the groups,
-  tracks and the data of the online users to the public LuckPerms editor services, by default the
-  host `usercontent.luckperms.net`. Data uploaded this way leaves the server. Do not use this
-  option if the data must stay on your server.
+### What is uploaded
 
-Edits made in the LuckPerms editor are brought back with `/perms applyedits <code> [--force]`,
-using the code the editor gives. `--force` applies the edits even when the server data changed
-in the meantime.
+- All groups and all tracks.
+- The online players only, each with its permission nodes, groups and meta.
+- The name and UUID of the player who started the upload (the console has its own entry).
+- The name of this server (`general.server`) and the plugin version.
+- The permission nodes of the server, for the editor's autocomplete (see below).
 
-The `[editor]` keys in `config.toml` set the default editor, the LuckPerms editor address and the
-upload (bytebin) address. The defaults are in `config.toml`.
+**Privacy:** the data leaves the server. It is sent to the bytebin host named in
+`luckperms_bytebin_url` (by default `usercontent.luckperms.net`), and anyone with the link can
+read it. Do not use `/perms editor` if the data must stay on your server.
+
+### What is applied
+
+`/perms applyedits <code>` downloads the saved document and compares it with the current data.
+For each group, user and track it changes only the difference: nodes that were added, changed or
+removed. It also creates groups that are new in the editor, and deletes users, groups and tracks
+that the editor removed. Every change goes through the plugin's own checks, so a cycle between
+groups or an unknown user is refused.
+
+Whatever cannot be applied is reported as a warning and left out. A context other than
+`server=` (such as `world` or `gamemode`, or a context with several values) is not applied and
+produces a warning. The command prints a summary and at most seven warnings; the rest are counted.
+
+### Sessions
+
+- An upload is remembered in memory only, for 24 hours. The plugin keeps the last 20 uploads.
+- A code is applied once. A second `applyedits` with the same code is refused.
+- A code that this server run did not create (after a restart, or an upload made elsewhere) is
+  refused. `--force` applies it anyway, and it also applies a code that was applied already.
+
+### Autocomplete in the editor
+
+The upload includes the permission nodes of the whole server, so the editor suggests them as you
+type. They come from:
+
+- Vanilla's commands, `minecraft.command.<name>`.
+- The `soulshale.command.*` nodes of this server.
+- The command nodes of other plugins, read from the server's command tree.
+- This plugin's own nodes, and every node that a group holds.
+
+Limitation: a permission that a plugin registers without a command is not visible to this plugin,
+and sub-command nodes of other plugins appear only when a group uses them. The suggestions cover
+the commands of the server, not every permission on it.
+
+### Configuration
+
+The `[editor]` keys in `config.toml` set whether the command is enabled, the editor address and
+the upload (bytebin) address. When `enabled` is false, `/perms editor` only says that the editor
+is disabled. `/perms applyedits` does not depend on that switch.
 
 ## Data layout
 
@@ -334,7 +342,7 @@ All files are under `plugins/soulshale-perms/`:
 | `tracks/<name>.json` | one file per track |
 | `users/<uuid>.json` | one file per player that has joined, UUID as 32 lower-case hex digits |
 | `exports/<file>.json` | written by `/perms export` and read by `/perms import` |
-| `backups/backup-<unix seconds>.json` | written by `/perms backup` and by the web editor's backup call |
+| `backups/backup-<unix seconds>.json` | written by `/perms backup` |
 
 Writes go to a `.tmp` file that is synced and renamed over the target, so a crash leaves the old
 file in place. A file that fails to parse, or whose content does not match its name, is renamed
@@ -342,7 +350,7 @@ to `<name>.corrupt-<unix seconds>.json`, reported in the log and skipped. It is 
 Export and import validate the whole bundle first (format, names, duplicates, existing parent
 groups); an invalid import changes nothing. A valid import replaces all data.
 
-Web editor sessions and login tokens are held in memory only.
+LuckPerms editor uploads are remembered in memory only (see [Sessions](#sessions)).
 
 ## How it works
 
@@ -406,6 +414,9 @@ Placeholders, namespace `perms` (the form is `%perms_<name>%`):
 - **Expired entries can apply until the next sweep.** The default sweep runs every 10 seconds.
 - **Backups are manual.** Nothing is backed up automatically. `general.backups` limits how many
   backups are kept, and the limit is applied after each manual backup.
+- **The LuckPerms editor is hosted.** `/perms editor` sends the data to the bytebin host
+  outside the server, and the editor's autocomplete covers only the commands of the server, not
+  every permission (see [Autocomplete in the editor](#autocomplete-in-the-editor)).
 - **Not built:** SQL storage, the audit log, a permission tree view, bulk editing, a migration
   command, network sync between servers, and automatic operator grants.
 
@@ -416,14 +427,18 @@ Placeholders, namespace `perms` (the form is `%perms_<name>%`):
 - Storage is JSON files per group, track and user. There is no database, so there is no shared
   storage between servers.
 - Contexts: only `server=` applies today. LuckPerms applies world and game mode contexts too.
-- The web editor is this plugin's own page. The LuckPerms editor can be used through the bridge,
-  with the data upload described above.
+- The editor is the hosted LuckPerms editor. This plugin uploads the data to it and applies the
+  saved result, so the data is shared with that service (see [The LuckPerms editor](#the-luckperms-editor)).
 - Name tags and the tab list are not changed by this plugin.
 
 ## Build
 
 Rust `1.99.0` is pinned by `rust-toolchain.toml`. The build fetches the Soulshale SDK from its
 git tag, so git access is needed.
+
+Dependencies: the Soulshale SDK, `serde` and `serde_json`, and for the LuckPerms editor `ureq`
+(HTTPS client), `rustls` (with the `ring` provider and the bundled web roots) and `flate2`
+(gzip). The built library is about 4 MB.
 
 ```sh
 cargo build --release     # target/release/soulshale_perms.dll, or libsoulshale_perms.so / .dylib
