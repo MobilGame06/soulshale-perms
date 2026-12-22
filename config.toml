@@ -30,3 +30,13 @@ enabled = true
 luckperms_editor_url = "https://luckperms.net/editor/"
 # The host the data is uploaded to and downloaded from (bytebin).
 luckperms_bytebin_url = "https://usercontent.luckperms.net/"
+
+[security]
+# false (default): anyone who may run a /perms command can grant any node, including `*`.
+# true: a PLAYER may only grant, change or remove a permission node (wildcards included) that
+# the player holds itself, may only edit a group or user whose highest group weight is below the
+# player's own, may only use a group below their own weight as a parent, and cannot set a group
+# weight above their own. The console and command blocks are never limited. Players cannot
+# `/perms import` while this is on. A change made with the LuckPerms editor is refused as a
+# whole when one change breaks a rule.
+limit_grants = false

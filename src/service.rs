@@ -47,7 +47,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use crate::error::{PermsError, PermsResult};
+use crate::error::{PermsError, PermsResult, Violation};
 use crate::model::wildcard::{covering_wildcards, is_wildcard};
 use crate::model::{ContextSet, Group, HasNodes, Node, NodeKind, Track, User};
 use crate::resolve::effective::{EffectiveSet, visible_path};
@@ -147,6 +147,141 @@ pub struct ServiceSettings {
     /// This server's name as a context.
     pub server: String,
     pub default_group: String,
+    /// `security.limit_grants`: players may only grant what they hold and only edit groups and
+    /// users below their own weight (see [`Actor`]). Off by default.
+    pub limit_grants: bool,
+}
+
+/// Who makes a change. Only [`Actor::Player`] is ever limited by `limit_grants`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Actor {
+    /// The console, command blocks and anything else that is not a player.
+    Console,
+    /// A player, by UUID.
+    Player(u128),
+    /// The plugin itself: join, the expiry sweep, the API for other plugins, rollbacks.
+    System,
+}
+
+/// The mutating methods of [`PermsService`] on behalf of one [`Actor`]. Every method has the
+/// signature of the one of the same name on the service; the limits of `limit_grants` are
+/// checked under the service's write lock, before anything is changed or saved. Everything
+/// else (reading, creating groups and tracks) is reached through `Deref`.
+#[derive(Clone, Copy)]
+pub struct Acting<'a> {
+    svc: &'a PermsService,
+    actor: Actor,
+}
+
+impl std::ops::Deref for Acting<'_> {
+    type Target = PermsService;
+    fn deref(&self) -> &PermsService {
+        self.svc
+    }
+}
+
+impl Acting<'_> {
+    pub fn set_node(
+        &self,
+        holder: &HolderRef,
+        node: Node,
+        mode: TempMode,
+    ) -> PermsResult<SetOutcome> {
+        self.svc.set_node_as(&self.actor, holder, node, mode)
+    }
+
+    pub fn unset_node(
+        &self,
+        holder: &HolderRef,
+        key: &str,
+        context: &ContextSet,
+        temporary_only: bool,
+    ) -> PermsResult<bool> {
+        self.svc
+            .unset_node_as(&self.actor, holder, key, context, temporary_only)
+    }
+
+    pub fn clear_nodes(
+        &self,
+        holder: &HolderRef,
+        context: Option<&ContextSet>,
+        keep_parents: bool,
+    ) -> PermsResult<usize> {
+        self.svc
+            .clear_nodes_as(&self.actor, holder, context, keep_parents)
+    }
+
+    pub fn add_parent(
+        &self,
+        holder: &HolderRef,
+        group: &str,
+        context: ContextSet,
+        expiry_ms: Option<i64>,
+        mode: TempMode,
+    ) -> PermsResult<SetOutcome> {
+        self.svc
+            .add_parent_as(&self.actor, holder, group, context, expiry_ms, mode)
+    }
+
+    pub fn remove_parent(
+        &self,
+        holder: &HolderRef,
+        group: &str,
+        context: &ContextSet,
+        temporary_only: bool,
+    ) -> PermsResult<bool> {
+        self.svc
+            .remove_parent_as(&self.actor, holder, group, context, temporary_only)
+    }
+
+    pub fn set_parent(
+        &self,
+        holder: &HolderRef,
+        group: &str,
+        context: &ContextSet,
+    ) -> PermsResult<()> {
+        self.svc.set_parent_as(&self.actor, holder, group, context)
+    }
+
+    pub fn set_primary_group(&self, uuid: u128, group: &str) -> PermsResult<()> {
+        self.svc.set_primary_group_as(&self.actor, uuid, group)
+    }
+
+    pub fn delete_group(&self, name: &str) -> PermsResult<()> {
+        self.svc.delete_group_as(&self.actor, name)
+    }
+
+    pub fn rename_group(&self, from: &str, to: &str) -> PermsResult<()> {
+        self.svc.rename_group_as(&self.actor, from, to)
+    }
+
+    pub fn set_weight(&self, group: &str, weight: i32) -> PermsResult<()> {
+        self.svc.set_weight_as(&self.actor, group, weight)
+    }
+
+    pub fn set_display_name(&self, group: &str, name: Option<&str>) -> PermsResult<()> {
+        self.svc.set_display_name_as(&self.actor, group, name)
+    }
+
+    pub fn promote(&self, uuid: u128, track: &str) -> PermsResult<Moved> {
+        self.svc.promote_as(&self.actor, uuid, track)
+    }
+
+    pub fn demote(&self, uuid: u128, track: &str) -> PermsResult<Moved> {
+        self.svc.demote_as(&self.actor, uuid, track)
+    }
+
+    pub fn clear_user(&self, uuid: u128) -> PermsResult<()> {
+        self.svc.clear_user_as(&self.actor, uuid)
+    }
+
+    pub fn delete_user(&self, uuid: u128) -> PermsResult<()> {
+        self.svc.delete_user_as(&self.actor, uuid)
+    }
+
+    pub fn import(&self, bundle: &Bundle) -> PermsResult<()> {
+        self.svc.import_as(&self.actor, bundle)
+    }
 }
 
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
@@ -281,6 +416,7 @@ impl PermsService {
         let settings = ServiceSettings {
             server: settings.server,
             default_group: norm_name("default group", &settings.default_group)?,
+            limit_grants: settings.limit_grants,
         };
         let Loaded {
             groups,
@@ -609,6 +745,17 @@ impl PermsService {
     pub fn set_node(
         &self,
         holder: &HolderRef,
+        node: Node,
+        mode: TempMode,
+    ) -> PermsResult<SetOutcome> {
+        self.set_node_as(&Actor::System, holder, node, mode)
+    }
+
+    /// [`Self::set_node`] on behalf of an actor (see `limit_grants`).
+    pub fn set_node_as(
+        &self,
+        actor: &Actor,
+        holder: &HolderRef,
         mut node: Node,
         mode: TempMode,
     ) -> PermsResult<SetOutcome> {
@@ -638,6 +785,9 @@ impl PermsService {
             node.key = node.key.to_ascii_lowercase();
         }
         self.mutate(|st| {
+            if let Some(limit) = self.guard_target(st, actor, holder)? {
+                limit.check_node(&st.groups, &node)?;
+            }
             self.edit_holder(st, holder, |edited, groups| {
                 if let Some(p) = &parent
                     && node.value
@@ -665,8 +815,23 @@ impl PermsService {
         context: &ContextSet,
         temporary_only: bool,
     ) -> PermsResult<bool> {
+        self.unset_node_as(&Actor::System, holder, key, context, temporary_only)
+    }
+
+    /// [`Self::unset_node`] on behalf of an actor.
+    pub fn unset_node_as(
+        &self,
+        actor: &Actor,
+        holder: &HolderRef,
+        key: &str,
+        context: &ContextSet,
+        temporary_only: bool,
+    ) -> PermsResult<bool> {
         let lower = key.to_ascii_lowercase();
         self.mutate(|st| {
+            if let Some(limit) = self.guard_target(st, actor, holder)? {
+                limit.check_removed(&Node::new(lower.clone(), true))?;
+            }
             self.edit_holder(st, holder, |edited, _| {
                 let nodes = edited.nodes_mut();
                 let before = nodes.len();
@@ -689,7 +854,28 @@ impl PermsService {
         context: Option<&ContextSet>,
         keep_parents: bool,
     ) -> PermsResult<usize> {
+        self.clear_nodes_as(&Actor::System, holder, context, keep_parents)
+    }
+
+    /// [`Self::clear_nodes`] on behalf of an actor: every permission node it removes must be
+    /// one the actor holds.
+    pub fn clear_nodes_as(
+        &self,
+        actor: &Actor,
+        holder: &HolderRef,
+        context: Option<&ContextSet>,
+        keep_parents: bool,
+    ) -> PermsResult<usize> {
         self.mutate(|st| {
+            if let Some(limit) = self.guard_target(st, actor, holder)? {
+                for n in self.holder_nodes(st, holder)? {
+                    let in_scope = context.is_none_or(|c| &n.context == c);
+                    let kept_parent = keep_parents && matches!(n.kind(), NodeKind::Parent(_));
+                    if in_scope && !kept_parent {
+                        limit.check_removed(&n)?;
+                    }
+                }
+            }
             self.edit_holder(st, holder, |edited, _| {
                 let nodes = edited.nodes_mut();
                 let before = nodes.len();
@@ -713,10 +899,23 @@ impl PermsService {
         expiry_ms: Option<i64>,
         mode: TempMode,
     ) -> PermsResult<SetOutcome> {
+        self.add_parent_as(&Actor::System, holder, group, context, expiry_ms, mode)
+    }
+
+    /// [`Self::add_parent`] on behalf of an actor.
+    pub fn add_parent_as(
+        &self,
+        actor: &Actor,
+        holder: &HolderRef,
+        group: &str,
+        context: ContextSet,
+        expiry_ms: Option<i64>,
+        mode: TempMode,
+    ) -> PermsResult<SetOutcome> {
         let group = norm_name("group", group)?;
         let mut node = Node::parent(&group).in_context(context);
         node.expiry_ms = expiry_ms;
-        self.set_node(holder, node, mode)
+        self.set_node_as(actor, holder, node, mode)
     }
 
     /// Removes a parent. Returns whether it existed.
@@ -727,8 +926,26 @@ impl PermsService {
         context: &ContextSet,
         temporary_only: bool,
     ) -> PermsResult<bool> {
+        self.remove_parent_as(&Actor::System, holder, group, context, temporary_only)
+    }
+
+    /// [`Self::remove_parent`] on behalf of an actor.
+    pub fn remove_parent_as(
+        &self,
+        actor: &Actor,
+        holder: &HolderRef,
+        group: &str,
+        context: &ContextSet,
+        temporary_only: bool,
+    ) -> PermsResult<bool> {
         let group = norm_name("group", group)?;
-        self.unset_node(holder, &format!("group.{group}"), context, temporary_only)
+        self.unset_node_as(
+            actor,
+            holder,
+            &format!("group.{group}"),
+            context,
+            temporary_only,
+        )
     }
 
     /// Makes `group` the only parent in the context (removes the others there); for users
@@ -739,10 +956,24 @@ impl PermsService {
         group: &str,
         context: &ContextSet,
     ) -> PermsResult<()> {
+        self.set_parent_as(&Actor::System, holder, group, context)
+    }
+
+    /// [`Self::set_parent`] on behalf of an actor.
+    pub fn set_parent_as(
+        &self,
+        actor: &Actor,
+        holder: &HolderRef,
+        group: &str,
+        context: &ContextSet,
+    ) -> PermsResult<()> {
         let target = norm_name("group", group)?;
         self.mutate(|st| {
             if !st.groups.contains_key(&target) {
                 return Err(not_found_group(&target));
+            }
+            if let Some(limit) = self.guard_target(st, actor, holder)? {
+                limit.check_parent(&st.groups, &target)?;
             }
             self.edit_holder(st, holder, |edited, groups| {
                 if let Edited::Group(g) = &*edited
@@ -774,10 +1005,18 @@ impl PermsService {
     }
 
     pub fn set_primary_group(&self, uuid: u128, group: &str) -> PermsResult<()> {
+        self.set_primary_group_as(&Actor::System, uuid, group)
+    }
+
+    /// [`Self::set_primary_group`] on behalf of an actor.
+    pub fn set_primary_group_as(&self, actor: &Actor, uuid: u128, group: &str) -> PermsResult<()> {
         let target = norm_name("group", group)?;
         self.mutate(|st| {
             if !st.groups.contains_key(&target) {
                 return Err(not_found_group(&target));
+            }
+            if let Some(limit) = self.guard_target(st, actor, &HolderRef::User(uuid))? {
+                limit.check_parent(&st.groups, &target)?;
             }
             let default = &self.settings.default_group;
             self.edit_holder(st, &HolderRef::User(uuid), |edited, _| match edited {
@@ -825,6 +1064,11 @@ impl PermsService {
     /// Deletes a group and removes every `group.<name>` node that pointed to it; users whose
     /// primary group it was fall back to the default group.
     pub fn delete_group(&self, name: &str) -> PermsResult<()> {
+        self.delete_group_as(&Actor::System, name)
+    }
+
+    /// [`Self::delete_group`] on behalf of an actor.
+    pub fn delete_group_as(&self, actor: &Actor, name: &str) -> PermsResult<()> {
         let name = norm_name("group", name)?;
         let default = &self.settings.default_group;
         if &name == default {
@@ -839,6 +1083,7 @@ impl PermsService {
                 .get(&name)
                 .cloned()
                 .ok_or_else(|| not_found_group(&name))?;
+            self.guard_target(st, actor, &HolderRef::Group(name.clone()))?;
             let mut writes = Vec::new();
             for group in st.groups.values().filter(|g| g.name != name) {
                 let mut updated = group.clone();
@@ -886,6 +1131,11 @@ impl PermsService {
     }
 
     pub fn rename_group(&self, from: &str, to: &str) -> PermsResult<()> {
+        self.rename_group_as(&Actor::System, from, to)
+    }
+
+    /// [`Self::rename_group`] on behalf of an actor.
+    pub fn rename_group_as(&self, actor: &Actor, from: &str, to: &str) -> PermsResult<()> {
         let from = norm_name("group", from)?;
         let to = norm_name("group", to)?;
         if from == self.settings.default_group {
@@ -903,6 +1153,7 @@ impl PermsService {
             if st.groups.contains_key(&to) {
                 return Err(PermsError::AlreadyExists(format!("group {to}")));
             }
+            self.guard_target(st, actor, &HolderRef::Group(from.clone()))?;
             let mut moved = old.clone();
             moved.name = to.clone();
             rewrite_parents(&mut moved.nodes, &from, &to);
@@ -986,7 +1237,17 @@ impl PermsService {
     }
 
     pub fn set_weight(&self, group: &str, weight: i32) -> PermsResult<()> {
+        self.set_weight_as(&Actor::System, group, weight)
+    }
+
+    /// [`Self::set_weight`] on behalf of an actor: the new weight must not be above the
+    /// actor's own.
+    pub fn set_weight_as(&self, actor: &Actor, group: &str, weight: i32) -> PermsResult<()> {
         self.mutate(|st| {
+            let holder = HolderRef::Group(group.to_owned());
+            if let Some(limit) = self.guard_target(st, actor, &holder)? {
+                limit.check_weight(weight)?;
+            }
             self.edit_holder(st, &HolderRef::Group(group.to_owned()), |edited, _| {
                 let nodes = edited.nodes_mut();
                 let before = nodes.clone();
@@ -1001,6 +1262,16 @@ impl PermsService {
     }
 
     pub fn set_display_name(&self, group: &str, name: Option<&str>) -> PermsResult<()> {
+        self.set_display_name_as(&Actor::System, group, name)
+    }
+
+    /// [`Self::set_display_name`] on behalf of an actor.
+    pub fn set_display_name_as(
+        &self,
+        actor: &Actor,
+        group: &str,
+        name: Option<&str>,
+    ) -> PermsResult<()> {
         let name = name.map(str::trim).filter(|n| !n.is_empty());
         if name.is_some_and(|n| n.chars().count() > MAX_DISPLAY_NAME_LEN) {
             return Err(PermsError::Invalid(format!(
@@ -1013,6 +1284,7 @@ impl PermsService {
             ));
         }
         self.mutate(|st| {
+            self.guard_target(st, actor, &HolderRef::Group(group.to_owned()))?;
             self.edit_holder(st, &HolderRef::Group(group.to_owned()), |edited, _| {
                 let nodes = edited.nodes_mut();
                 let before = nodes.clone();
@@ -1109,16 +1381,32 @@ impl PermsService {
     /// Moves a user one step up the track: removes the current track group, adds the next,
     /// sets it as primary group. A user on no group of the track starts at the first group.
     pub fn promote(&self, uuid: u128, track: &str) -> PermsResult<Moved> {
-        self.shift_on_track(uuid, track, true)
+        self.shift_on_track(&Actor::System, uuid, track, true)
+    }
+
+    /// [`Self::promote`] on behalf of an actor.
+    pub fn promote_as(&self, actor: &Actor, uuid: u128, track: &str) -> PermsResult<Moved> {
+        self.shift_on_track(actor, uuid, track, true)
     }
 
     /// The reverse of promote; demoting from the first group removes the user from the track
     /// and back to the default group.
     pub fn demote(&self, uuid: u128, track: &str) -> PermsResult<Moved> {
-        self.shift_on_track(uuid, track, false)
+        self.shift_on_track(&Actor::System, uuid, track, false)
     }
 
-    fn shift_on_track(&self, uuid: u128, track: &str, up: bool) -> PermsResult<Moved> {
+    /// [`Self::demote`] on behalf of an actor.
+    pub fn demote_as(&self, actor: &Actor, uuid: u128, track: &str) -> PermsResult<Moved> {
+        self.shift_on_track(actor, uuid, track, false)
+    }
+
+    fn shift_on_track(
+        &self,
+        actor: &Actor,
+        uuid: u128,
+        track: &str,
+        up: bool,
+    ) -> PermsResult<Moved> {
         let track_name = norm_name("track", track)?;
         let now = self.now();
         self.mutate(|st| {
@@ -1127,11 +1415,15 @@ impl PermsService {
                 .get(&track_name)
                 .cloned()
                 .ok_or_else(|| not_found_track(&track_name))?;
+            let limit = self.guard_target(st, actor, &HolderRef::User(uuid))?;
             self.edit_holder(st, &HolderRef::User(uuid), |edited, groups| {
                 let Edited::User(user) = edited else {
                     return Err(PermsError::Invalid("not a user".to_owned()));
                 };
                 let result = shift_user(user, &track, up, &self.settings.default_group, now)?;
+                if let (Some(limit), Moved::To { to, .. }) = (&limit, &result.0) {
+                    limit.check_parent(groups, to)?;
+                }
                 match &result.0 {
                     Moved::To { to, .. } if !groups.contains_key(to) => Err(not_found_group(to)),
                     _ => Ok(result),
@@ -1144,8 +1436,20 @@ impl PermsService {
 
     /// Resets a user to defaults (no nodes, primary group default) but keeps the name.
     pub fn clear_user(&self, uuid: u128) -> PermsResult<()> {
+        self.clear_user_as(&Actor::System, uuid)
+    }
+
+    /// [`Self::clear_user`] on behalf of an actor: every permission node it removes must be
+    /// one the actor holds.
+    pub fn clear_user_as(&self, actor: &Actor, uuid: u128) -> PermsResult<()> {
         let default = &self.settings.default_group;
         self.mutate(|st| {
+            let holder = HolderRef::User(uuid);
+            if let Some(limit) = self.guard_target(st, actor, &holder)? {
+                for n in self.holder_nodes(st, &holder)? {
+                    limit.check_removed(&n)?;
+                }
+            }
             self.edit_holder(st, &HolderRef::User(uuid), |edited, _| {
                 let Edited::User(user) = edited else {
                     return Ok(((), false));
@@ -1159,11 +1463,17 @@ impl PermsService {
     }
 
     pub fn delete_user(&self, uuid: u128) -> PermsResult<()> {
+        self.delete_user_as(&Actor::System, uuid)
+    }
+
+    /// [`Self::delete_user`] on behalf of an actor.
+    pub fn delete_user_as(&self, actor: &Actor, uuid: u128) -> PermsResult<()> {
         self.mutate(|st| {
             let online = st.online.contains_key(&uuid);
             if !online && self.stored_user(uuid)?.is_none() {
                 return Err(not_found_user(uuid));
             }
+            self.guard_target(st, actor, &HolderRef::User(uuid))?;
             self.delete_user_now(uuid)?;
             self.idx().forget(uuid);
             if let Some(o) = st.online.get_mut(&uuid) {
@@ -1300,6 +1610,15 @@ impl PermsService {
     }
 
     pub fn import(&self, bundle: &Bundle) -> PermsResult<()> {
+        self.import_as(&Actor::System, bundle)
+    }
+
+    /// [`Self::import`] on behalf of an actor. With `limit_grants` on, a player cannot import:
+    /// replacing all data cannot be checked change by change.
+    pub fn import_as(&self, actor: &Actor, bundle: &Bundle) -> PermsResult<()> {
+        if self.settings.limit_grants && matches!(actor, Actor::Player(_)) {
+            return Err(PermsError::Limit(Violation::Import));
+        }
         self.mutate(|st| {
             let mut bundle = bundle.clone();
             let default = &self.settings.default_group;
@@ -1315,6 +1634,135 @@ impl PermsService {
             self.reload_state(st, false)?;
             Ok(((), vec![Change::Everyone]))
         })
+    }
+
+    // --- limit_grants ---------------------------------------------------------------------
+
+    /// Whether `security.limit_grants` is on.
+    pub fn limit_grants(&self) -> bool {
+        self.settings.limit_grants
+    }
+
+    /// The same service with the actor attached: its mutating methods enforce `limit_grants`.
+    pub fn acting(&self, actor: Actor) -> Acting<'_> {
+        Acting { svc: self, actor }
+    }
+
+    /// What a limited player may do, or `None` when the actor is not limited (option off, or
+    /// not a player). The player's rights come from its online view, or, for a player that is
+    /// offline (an editor session outliving the player), from the stored user.
+    fn limit_for(&self, st: &State, actor: &Actor) -> PermsResult<Option<Limit>> {
+        let Actor::Player(uuid) = actor else {
+            return Ok(None);
+        };
+        if !self.settings.limit_grants {
+            return Ok(None);
+        }
+        let default = &self.settings.default_group;
+        let view = match st.online.get(uuid) {
+            Some(o) => Arc::clone(&o.view),
+            None => {
+                let user = self
+                    .stored_user(*uuid)?
+                    .unwrap_or_else(|| User::new(*uuid, "", default));
+                let ctx = self.query_context(&ContextSet::default());
+                Arc::new(build_view(&st.groups, default, &user, ctx, self.now()))
+            }
+        };
+        let own = view
+            .groups
+            .iter()
+            .filter_map(|g| st.groups.get(g))
+            .map(Group::weight)
+            .max()
+            .unwrap_or(i32::MIN);
+        Ok(Some(Limit { view, own }))
+    }
+
+    /// [`Self::limit_for`] plus the check that the edited holder is below the actor's weight.
+    /// A holder that does not exist passes (the edit reports it as unknown).
+    fn guard_target(
+        &self,
+        st: &State,
+        actor: &Actor,
+        holder: &HolderRef,
+    ) -> PermsResult<Option<Limit>> {
+        let Some(limit) = self.limit_for(st, actor)? else {
+            return Ok(None);
+        };
+        let target = match holder {
+            HolderRef::Group(name) => {
+                let name = norm_name("group", name)?;
+                st.groups.get(&name).map(|g| (name, g.weight()))
+            }
+            HolderRef::User(uuid) => {
+                let user = match st.online.get(uuid) {
+                    Some(o) => Some(o.user.clone()),
+                    None => self.stored_user(*uuid)?,
+                };
+                user.map(|u| {
+                    let label = if u.name.is_empty() {
+                        format_uuid(u.uuid)
+                    } else {
+                        u.name.clone()
+                    };
+                    let weight = user_top_weight(&st.groups, &self.settings.default_group, &u);
+                    (label, weight)
+                })
+            }
+        };
+        if let Some((label, weight)) = target
+            && weight >= limit.own
+        {
+            return Err(PermsError::Limit(Violation::Target {
+                target: label,
+                weight,
+                own: limit.own,
+            }));
+        }
+        Ok(Some(limit))
+    }
+
+    /// The nodes a holder has now (none for an unknown holder).
+    fn holder_nodes(&self, st: &State, holder: &HolderRef) -> PermsResult<Vec<Node>> {
+        Ok(match holder {
+            HolderRef::Group(name) => st
+                .groups
+                .get(&norm_name("group", name)?)
+                .map(|g| g.nodes.clone())
+                .unwrap_or_default(),
+            HolderRef::User(uuid) => match st.online.get(uuid) {
+                Some(o) => o.user.nodes.clone(),
+                None => self
+                    .stored_user(*uuid)?
+                    .map(|u| u.nodes)
+                    .unwrap_or_default(),
+            },
+        })
+    }
+
+    /// A copy of all data in memory, for checking a whole batch of changes (the LuckPerms
+    /// editor) without touching the real data. Online users come from the cache, which is
+    /// newer than their files.
+    pub fn scratch_copy(&self) -> PermsResult<PermsService> {
+        let (bundle, now) = {
+            let st = self.read();
+            let mut bundle = self.storage.export()?;
+            for o in st.online.values() {
+                match bundle.users.iter_mut().find(|u| u.uuid == o.user.uuid) {
+                    Some(stored) => *stored = o.user.clone(),
+                    None => bundle.users.push(o.user.clone()),
+                }
+            }
+            (bundle, self.now())
+        };
+        let storage = crate::storage::memory::MemoryStorage::new();
+        storage.import(&bundle)?;
+        PermsService::new(
+            Arc::new(storage),
+            self.settings.clone(),
+            Arc::new(move || now),
+        )
     }
 
     // --- verbose --------------------------------------------------------------------------
@@ -1958,6 +2406,115 @@ fn load_groups_and_tracks(
     })
 }
 
+/// What a limited player (`limit_grants`) may do: it holds what its view allows and its own
+/// weight is the highest weight of the groups it is in.
+struct Limit {
+    view: Arc<PlayerView>,
+    own: i32,
+}
+
+impl Limit {
+    /// Whether the player holds a node: its effective permission for exactly this key is
+    /// true. A wildcard key is held through an entry for itself or for a wider wildcard
+    /// (`a.b.*` through `a.*` or `*`); the most specific entry decides.
+    fn holds(&self, key: &str) -> bool {
+        let key = key.to_ascii_lowercase();
+        let entries = &self.view.set.entries;
+        if let Some(&value) = entries.get(&key) {
+            return value;
+        }
+        if !is_wildcard(&key) {
+            return self.view.set.check(&key) == Some(true);
+        }
+        covering_wildcards(&key)
+            .iter()
+            .find_map(|wider| entries.get(wider).copied())
+            .unwrap_or(false)
+    }
+
+    fn check_grant(&self, key: &str) -> PermsResult<()> {
+        if self.holds(key) {
+            Ok(())
+        } else {
+            Err(PermsError::Limit(Violation::Grant {
+                node: key.to_ascii_lowercase(),
+            }))
+        }
+    }
+
+    /// A parent group must be below the player's own weight. An unknown group passes (the
+    /// edit reports it).
+    fn check_parent(&self, groups: &GroupIndex, name: &str) -> PermsResult<()> {
+        match groups.get(&name.to_ascii_lowercase()) {
+            Some(g) if g.weight() >= self.own => Err(PermsError::Limit(Violation::Parent {
+                group: name.to_ascii_lowercase(),
+                weight: g.weight(),
+                own: self.own,
+            })),
+            _ => Ok(()),
+        }
+    }
+
+    fn check_weight(&self, weight: i32) -> PermsResult<()> {
+        if weight > self.own {
+            Err(PermsError::Limit(Violation::Weight {
+                weight,
+                own: self.own,
+            }))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// A node about to be set by the player.
+    fn check_node(&self, groups: &GroupIndex, node: &Node) -> PermsResult<()> {
+        match node.kind() {
+            NodeKind::Permission(key) => self.check_grant(key),
+            NodeKind::Parent(group) => self.check_parent(groups, group),
+            NodeKind::Weight(weight) => self.check_weight(weight),
+            _ => Ok(()),
+        }
+    }
+
+    /// A node about to be removed by the player: permissions must be held.
+    fn check_removed(&self, node: &Node) -> PermsResult<()> {
+        match node.kind() {
+            NodeKind::Permission(key) => self.check_grant(key),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// The highest weight of the groups a user is in or inherits from in any context (the primary
+/// group, `group.<x>` nodes and the default group, with their parents).
+fn user_top_weight(groups: &GroupIndex, default: &str, user: &User) -> i32 {
+    fn parents(nodes: &[Node]) -> impl Iterator<Item = String> + '_ {
+        nodes
+            .iter()
+            .filter(|n| n.value)
+            .filter_map(|n| match n.kind() {
+                NodeKind::Parent(p) => Some(p.to_ascii_lowercase()),
+                _ => None,
+            })
+    }
+    let mut stack: Vec<String> = parents(&user.nodes).collect();
+    stack.push(user.primary_group.to_ascii_lowercase());
+    stack.push(default.to_owned());
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut top: Option<i32> = None;
+    while let Some(name) = stack.pop() {
+        let Some(group) = groups.get(&name) else {
+            continue;
+        };
+        if !seen.insert(name) {
+            continue;
+        }
+        top = Some(top.map_or(group.weight(), |t| t.max(group.weight())));
+        stack.extend(parents(&group.nodes));
+    }
+    top.unwrap_or(0)
+}
+
 /// Lower-cases a group or track name and validates it.
 fn norm_name(kind: &str, name: &str) -> PermsResult<String> {
     let lower = name.to_ascii_lowercase();
@@ -2274,6 +2831,9 @@ mod edge_tests;
 mod index_tests;
 
 #[cfg(test)]
+mod limit_tests;
+
+#[cfg(test)]
 mod write_tests;
 
 #[cfg(test)]
@@ -2306,6 +2866,7 @@ mod tests {
         ServiceSettings {
             server: "main".to_owned(),
             default_group: "default".to_owned(),
+            limit_grants: false,
         }
     }
 
@@ -2464,6 +3025,7 @@ mod tests {
         let bad = ServiceSettings {
             server: "main".to_owned(),
             default_group: "not valid".to_owned(),
+            limit_grants: false,
         };
         assert!(matches!(
             PermsService::new(store, bad, clock_of(&now)),

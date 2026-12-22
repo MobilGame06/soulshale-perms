@@ -19,6 +19,7 @@ fn settings() -> ServiceSettings {
     ServiceSettings {
         server: "main".to_owned(),
         default_group: "default".to_owned(),
+        limit_grants: false,
     }
 }
 

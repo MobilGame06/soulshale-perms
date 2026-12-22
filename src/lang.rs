@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use soulshale_plugin::Concurrent;
 use soulshale_plugin::prelude::*;
 
+use crate::error::Violation;
 use crate::state::{Perms, lock, uuid_to_u128};
 
 /// A language the plugin speaks.
@@ -96,6 +97,30 @@ messages! {
     ChatTextEmpty { "<red>The text must not be empty.", "<red>Der Text darf nicht leer sein." }
     ChatTextTooLong { "<red>The text is too long (at most {0} bytes).", "<red>Der Text ist zu lang (höchstens {0} Bytes)." }
     ChatTextInvalid { "<red>The text must not contain control characters.", "<red>Der Text darf keine Steuerzeichen enthalten." }
+    LimitGrant {
+        "<red>You cannot grant a permission you do not have: <white>{0}",
+        "<red>Du kannst keine Berechtigung vergeben, die du nicht selbst hast: <white>{0}",
+    }
+    LimitTarget {
+        "<red>You cannot edit <white>{0}<red>: its weight (<white>{1}<red>) is not below yours (<white>{2}<red>).",
+        "<red>Du kannst <white>{0}<red> nicht bearbeiten: das Gewicht (<white>{1}<red>) liegt nicht unter deinem (<white>{2}<red>).",
+    }
+    LimitParent {
+        "<red>You cannot use the group <white>{0}<red> as a parent: its weight (<white>{1}<red>) is not below yours (<white>{2}<red>).",
+        "<red>Du kannst die Gruppe <white>{0}<red> nicht als Elterngruppe nutzen: ihr Gewicht (<white>{1}<red>) liegt nicht unter deinem (<white>{2}<red>).",
+    }
+    LimitWeight {
+        "<red>You cannot set a weight (<white>{0}<red>) above your own (<white>{1}<red>).",
+        "<red>Du kannst kein Gewicht (<white>{0}<red>) über deinem eigenen (<white>{1}<red>) setzen.",
+    }
+    LimitImport {
+        "<red>Players cannot replace all data while <white>security.limit_grants<red> is on. Use the console.",
+        "<red>Spieler können nicht alle Daten ersetzen, solange <white>security.limit_grants<red> aktiv ist. Nutze die Konsole.",
+    }
+    ApplyRefused {
+        "<red>Nothing was applied: the editor changes break the limits of <white>security.limit_grants<red>. The first one:",
+        "<red>Nichts wurde übernommen: die Änderungen aus dem Editor verletzen die Grenzen von <white>security.limit_grants<red>. Die erste:",
+    }
     BadFileName {
         "<red>Invalid file name <white>{0}<red>. Use a plain name for a file in the exports folder.",
         "<red>Ungültiger Dateiname <white>{0}<red>. Nutze einen einfachen Namen für eine Datei im Ordner exports.",
@@ -279,6 +304,33 @@ messages! {
     HelpNone {
         "<red>You have no permission for any /perms command.",
         "<red>Du hast für keinen /perms-Befehl eine Berechtigung.",
+    }
+}
+
+/// The message for a change `security.limit_grants` refused, as markup.
+pub fn violation(lang: Lang, violation: &Violation) -> String {
+    match violation {
+        Violation::Grant { node } => render(lang, Msg::LimitGrant, &[node]),
+        Violation::Target {
+            target,
+            weight,
+            own,
+        } => render(
+            lang,
+            Msg::LimitTarget,
+            &[target, &weight.to_string(), &own.to_string()],
+        ),
+        Violation::Parent { group, weight, own } => render(
+            lang,
+            Msg::LimitParent,
+            &[group, &weight.to_string(), &own.to_string()],
+        ),
+        Violation::Weight { weight, own } => render(
+            lang,
+            Msg::LimitWeight,
+            &[&weight.to_string(), &own.to_string()],
+        ),
+        Violation::Import => render(lang, Msg::LimitImport, &[]),
     }
 }
 

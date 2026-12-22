@@ -230,10 +230,47 @@ default to operators only.
 
 ### Security: privilege escalation
 
-Anyone who may use `user permission set`, `group permission set`, the parent commands
-(`user|group parent add|set|addtemp`), `user promote`, `import` or `applyedits` can give
-themselves `*` and with it every permission. Grant these nodes only to fully trusted staff. A
-configurable limit on what a sender may grant is planned.
+By default (`security.limit_grants = false`) anyone who may use `user permission set`,
+`group permission set`, the parent commands (`user|group parent add|set|addtemp`),
+`user promote`, `import` or `applyedits` can give themselves `*` and with it every permission.
+Grant these nodes only to fully trusted staff, or turn the limit on.
+
+With `security.limit_grants = true` a **player** is limited; the console, command blocks and the
+plugin itself (join, the expiry sweep, other plugins using the API) never are:
+
+1. **Only what you hold.** A player may add, change or remove a permission node, on a user or a
+   group (`set`, `unset`, `settemp`, `unsettemp`, `clear`, `true` or `false`), only when it holds
+   that node itself: its effective permission for exactly that node is true. `*` and wildcards
+   count: `a.b.*` is held through `a.b.*`, `a.*` or `*`. Holding `a.b` does not allow granting
+   `a.*`. `clear` needs every permission node it removes.
+2. **Only below your weight.** A player may edit a group, or a user, only when the target's
+   weight is strictly below the player's own weight. A player's weight is the highest weight of
+   the groups it is in (the default group counts), a user's weight is that of its highest group,
+   including inherited groups and the primary group. A target at or above your weight, and
+   yourself, cannot be edited (permissions, parents, meta, prefix, suffix, weight, display name,
+   rename, delete, clear, promote, demote, primary group).
+3. **Parents below your weight.** A group may be added or set as a parent, made the primary group
+   or promoted into only when its weight is below the player's own.
+4. **No weight above your own.** A player cannot set a group weight above its own weight.
+5. **Editor.** `/perms applyedits` checks the whole batch first, on a copy of the data, for the
+   player that runs it and for the player that opened the editor session. One change that breaks a
+   rule refuses the whole batch: nothing is applied, the first violation is named, and the code
+   stays usable. `/perms import` is refused for players.
+
+A refusal is an ordinary command error (English and German), for example
+`You cannot grant a permission you do not have: <node>` or
+`You cannot edit <target>: its weight (<n>) is not below yours (<m>)`.
+
+Recommended setup:
+
+- Turn `limit_grants` on and give every staff rank a weight (`group <name> setweight <n>`), with
+  a clear order such as helper 10, moderator 50, admin 100, owner 1000. Players with no staff
+  group weigh as much as the default group and can edit nobody.
+- Give lower ranks only the permission nodes you want them to be able to pass on. A rank that
+  holds `*` can grant everything below its weight.
+- Keep the weights honest: the check compares weights, not what the groups contain, so a group
+  with a low weight that holds a lot is a group any higher rank may hand out.
+- Keep `import`, `reload`, `backup` and `export` to the console or to the highest rank.
 
 ## Configuration
 
@@ -259,6 +296,16 @@ enabled = true
 # Show prefixes and suffixes in the chat line.
 enabled = true
 
+[security]
+# false (default): anyone who may run a /perms command can grant any node, including `*`.
+# true: a PLAYER may only grant, change or remove a permission node (wildcards included) that
+# the player holds itself, may only edit a group or user whose highest group weight is below the
+# player's own, may only use a group below their own weight as a parent, and cannot set a group
+# weight above their own. The console and command blocks are never limited. Players cannot
+# `/perms import` while this is on. A change made with the LuckPerms editor is refused as a
+# whole when one change breaks a rule.
+limit_grants = false
+
 [editor]
 # `/perms editor` uploads the groups, tracks and the online players with their permissions
 # (and the known permission nodes of the server for the autocomplete) to the host named in
@@ -278,6 +325,8 @@ disk; it does not reread the config.
 limits how many backups `/perms backup` keeps; no backup is made automatically.
 
 The `[editor]` keys are described in [The LuckPerms editor](#the-luckperms-editor).
+`security.limit_grants` is described in [Security](#security-privilege-escalation); it is off by
+default, so nothing changes until you turn it on.
 
 ## The LuckPerms editor
 
@@ -305,6 +354,9 @@ For each group, user and track it changes only the difference: nodes that were a
 removed. It also creates groups that are new in the editor, and deletes users, groups and tracks
 that the editor removed. Every change goes through the plugin's own checks, so a cycle between
 groups or an unknown user is refused.
+
+With `security.limit_grants` on, a player's changes are checked first and one violation refuses
+the whole batch (see [Security](#security-privilege-escalation)).
 
 Whatever cannot be applied is reported as a warning and left out. A context other than
 `server=` (such as `world` or `gamemode`, or a context with several values) is not applied and

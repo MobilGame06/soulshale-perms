@@ -582,12 +582,16 @@ fn report_lines(lang: Lang, report: &Report) -> Vec<String> {
     lines
 }
 
-/// The message for a failed application.
-fn apply_error_line(lang: Lang, error: &LpError) -> String {
+/// The lines for a failed application.
+fn apply_error_lines(lang: Lang, error: &LpError) -> Vec<String> {
     match error {
-        LpError::UnknownSession => render(lang, Msg::ApplyUnknownSession, &[]),
-        LpError::SessionDone => render(lang, Msg::ApplySessionDone, &[]),
-        other => render(lang, Msg::ApplyFailed, &[&other.to_string()]),
+        LpError::UnknownSession => vec![render(lang, Msg::ApplyUnknownSession, &[])],
+        LpError::SessionDone => vec![render(lang, Msg::ApplySessionDone, &[])],
+        LpError::Limit(violation) => vec![
+            render(lang, Msg::ApplyRefused, &[]),
+            crate::lang::violation(lang, violation),
+        ],
+        other => vec![render(lang, Msg::ApplyFailed, &[&other.to_string()])],
     }
 }
 
@@ -607,6 +611,7 @@ fn apply_edits(perms: &Perms, inv: &Invocation<'_>) -> Result<i32> {
     let bytebin_url = perms.settings.luckperms_bytebin_url();
     cx.say(Msg::ApplyFetching, &[&host_of(&bytebin_url)])?;
     let (lang, dest) = (cx.lang, Dest::of(inv.sender()));
+    let actor = cx.actor();
     let sessions = perms.luckperms.clone();
     let service = perms.service.clone();
     let started = scheduler::run_async(move || {
@@ -614,14 +619,16 @@ fn apply_edits(perms: &Perms, inv: &Invocation<'_>) -> Result<i32> {
             .and_then(|client| luckperms::fetch_saved(&client, &code));
         let doc = match fetched {
             Ok(doc) => doc,
-            Err(e) => return deliver(dest, vec![apply_error_line(lang, &e)]),
+            Err(e) => return deliver(dest, apply_error_lines(lang, &e)),
         };
         // The service may notify the game, so the change itself runs on the global owner.
         let applied = scheduler::run_on(Owner::Global, 0, move |_| {
-            let lines = match luckperms::apply_saved(&sessions, &service, &doc, force, now_ms()) {
-                Ok(report) => report_lines(lang, &report),
-                Err(e) => vec![apply_error_line(lang, &e)],
-            };
+            let lines =
+                match luckperms::apply_saved_as(&sessions, &service, &doc, force, now_ms(), &actor)
+                {
+                    Ok(report) => report_lines(lang, &report),
+                    Err(e) => apply_error_lines(lang, &e),
+                };
             deliver(dest, lines);
             Ok(())
         });
@@ -800,9 +807,9 @@ mod tests {
 
     #[test]
     fn apply_errors_have_their_own_messages() {
-        let unknown = apply_error_line(Lang::En, &LpError::UnknownSession);
-        let done = apply_error_line(Lang::En, &LpError::SessionDone);
-        let other = apply_error_line(Lang::En, &LpError::TooLarge);
+        let unknown = apply_error_lines(Lang::En, &LpError::UnknownSession).join("\n");
+        let done = apply_error_lines(Lang::En, &LpError::SessionDone).join("\n");
+        let other = apply_error_lines(Lang::En, &LpError::TooLarge).join("\n");
         assert!(unknown.contains("--force") && done.contains("--force"));
         assert!(other.contains(&LpError::TooLarge.to_string()));
     }

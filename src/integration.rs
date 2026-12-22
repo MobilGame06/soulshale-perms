@@ -120,6 +120,7 @@ mod tests {
             ServiceSettings {
                 server: "global".into(),
                 default_group: "default".into(),
+                limit_grants: false,
             },
             Arc::new(move || clock.load(std::sync::atomic::Ordering::SeqCst)),
         )

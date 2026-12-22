@@ -11,7 +11,7 @@ use crate::error::PermsError;
 use crate::lang::{Lang, Msg, lang_of, text};
 use crate::model::NodeKind;
 use crate::resolve::effective::VISIBLE_PREFIX;
-use crate::service::{HolderRef, PermsService, format_uuid, parse_uuid};
+use crate::service::{Acting, Actor, HolderRef, PermsService, format_uuid, parse_uuid};
 use crate::state::{Perms, uuid_to_u128};
 use crate::storage::json::valid_name;
 
@@ -122,8 +122,18 @@ impl<'a, 'b> Cx<'a, 'b> {
         Self { perms, inv, lang }
     }
 
-    pub fn svc(&self) -> &'a PermsService {
-        &self.perms.service
+    /// Who runs the command: a player is limited by `security.limit_grants`, the console,
+    /// command blocks and everything else are not.
+    pub fn actor(&self) -> Actor {
+        match self.inv.sender() {
+            Sender::Player(uuid) => Actor::Player(uuid_to_u128(uuid)),
+            _ => Actor::Console,
+        }
+    }
+
+    /// The service for this command: its mutating methods act on behalf of the sender.
+    pub fn svc(&self) -> Acting<'a> {
+        self.perms.service.acting(self.actor())
     }
 
     /// A text argument, empty when absent.
@@ -188,6 +198,10 @@ impl<'a, 'b> Cx<'a, 'b> {
 
     /// Reports a service error with its text.
     pub fn error(&self, error: &PermsError) -> Result<i32> {
+        if let PermsError::Limit(violation) = error {
+            self.say_markup(&crate::lang::violation(self.lang, violation))?;
+            return Ok(0);
+        }
         self.fail(Msg::Error, &[&error.to_string()])
     }
 
@@ -422,6 +436,7 @@ mod tests {
         let settings = ServiceSettings {
             server: "main".to_owned(),
             default_group: "default".to_owned(),
+            limit_grants: false,
         };
         PermsService::new(Arc::new(MemoryStorage::new()), settings, Arc::new(|| 1_000))
             .expect("service")

@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- #4: `security.limit_grants` (off by default). When on, a player may only grant, change or
+  remove a permission node it holds itself (wildcards included), only edit a group or user whose
+  weight is below its own, only use a group below its own weight as a parent, and cannot set a
+  group weight above its own. The console, command blocks and the plugin itself are never
+  limited. The LuckPerms editor batch is checked as a whole, for the sender and for the player
+  that opened the session, and refused atomically on the first violation; players cannot
+  `/perms import`. New `Actor` (`Console`, `Player`, `System`), `PermsService::*_as` methods and
+  `PermsService::acting`; the existing methods keep their behaviour (`Actor::System`).
+
 ### Fixed
 
 - #3: the plugin declared `threading = "concurrent"` but was exported as serialized. It now

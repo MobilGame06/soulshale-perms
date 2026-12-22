@@ -330,6 +330,7 @@ mod tests {
             ServiceSettings {
                 server: "global".into(),
                 default_group: "default".into(),
+                limit_grants: false,
             },
             Arc::new(|| 0),
         )

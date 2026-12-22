@@ -31,6 +31,7 @@ fn service_with(storage: Arc<dyn Storage>) -> PermsService {
         ServiceSettings {
             server: "main".to_owned(),
             default_group: "default".to_owned(),
+            limit_grants: false,
         },
         clock,
     )

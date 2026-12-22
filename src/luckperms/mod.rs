@@ -18,6 +18,8 @@ pub mod apply;
 mod edge_tests;
 pub mod http;
 pub mod known;
+#[cfg(test)]
+mod limit_tests;
 pub mod payload;
 
 use std::fmt;
@@ -28,7 +30,8 @@ use serde_json::Value;
 use self::apply::Report;
 use self::http::{Bytebin, MAX_DOWNLOAD, check_url, valid_code, with_slash};
 use self::payload::{UploadData, Uploader};
-use crate::service::PermsService;
+use crate::error::Violation;
+use crate::service::{Actor, PermsService};
 
 /// How long an upload may be applied afterwards.
 pub const SESSION_TTL_MS: i64 = 24 * 60 * 60 * 1000;
@@ -57,6 +60,10 @@ pub enum LpError {
     TooLarge,
     /// Compressing or decompressing failed.
     Encoding(String),
+    /// `security.limit_grants` refused the whole batch: the first violation.
+    Limit(Violation),
+    /// The batch could not be checked (the data could not be copied).
+    Check(String),
 }
 
 impl fmt::Display for LpError {
@@ -69,6 +76,8 @@ impl fmt::Display for LpError {
             Self::SessionDone => write!(f, "this session was applied already"),
             Self::TooLarge => write!(f, "the document is too large"),
             Self::Encoding(why) => write!(f, "compression failed: {why}"),
+            Self::Limit(violation) => write!(f, "refused, nothing applied: {violation}"),
+            Self::Check(why) => write!(f, "the changes could not be checked: {why}"),
         }
     }
 }
@@ -80,6 +89,8 @@ struct Entry {
     code: String,
     created_ms: i64,
     done: bool,
+    /// Who opened the editor session.
+    creator: Actor,
 }
 
 /// The uploads of this process: code, creation time and whether it was applied. Held in memory
@@ -95,7 +106,13 @@ impl Sessions {
     }
 
     /// Remembers an upload; the oldest one goes when there are too many.
+    #[allow(dead_code)] // the unlimited form, used by tests and other callers
     pub fn register(&self, code: &str, now_ms: i64) {
+        self.register_by(code, now_ms, Actor::System);
+    }
+
+    /// [`Self::register`] with the actor that opened the session.
+    pub fn register_by(&self, code: &str, now_ms: i64, creator: Actor) {
         let mut entries = self.lock();
         entries.retain(|e| e.code != code && now_ms.saturating_sub(e.created_ms) < SESSION_TTL_MS);
         while entries.len() >= MAX_SESSIONS {
@@ -105,22 +122,37 @@ impl Sessions {
             code: code.to_owned(),
             created_ms: now_ms,
             done: false,
+            creator,
         });
     }
 
     /// Checks that a saved document belongs to a pending upload and marks the upload done, in
     /// one step, so two applications cannot both pass. `force` skips the checks.
+    #[allow(dead_code)] // the unlimited form, used by tests and other callers
     pub fn claim(&self, code: &str, now_ms: i64, force: bool) -> Result<(), LpError> {
+        self.claim_by(code, now_ms, force).map(|_| ())
+    }
+
+    /// [`Self::claim`], returning who opened the session (`Actor::System` for a forced code
+    /// this process does not know).
+    pub fn claim_by(&self, code: &str, now_ms: i64, force: bool) -> Result<Actor, LpError> {
         let mut entries = self.lock();
         entries.retain(|e| now_ms.saturating_sub(e.created_ms) < SESSION_TTL_MS);
         match entries.iter_mut().find(|e| e.code == code) {
-            None if force => Ok(()),
+            None if force => Ok(Actor::System),
             None => Err(LpError::UnknownSession),
             Some(e) if e.done && !force => Err(LpError::SessionDone),
             Some(e) => {
                 e.done = true;
-                Ok(())
+                Ok(e.creator)
             }
+        }
+    }
+
+    /// Opens a claimed session again, after its changes were refused as a whole.
+    pub fn release(&self, code: &str) {
+        if let Some(e) = self.lock().iter_mut().find(|e| e.code == code) {
+            e.done = false;
         }
     }
 
@@ -228,7 +260,12 @@ fn upload_limited(
     }
     let code = bytebin.upload(&packed)?;
     let url = editor_link(editor_url, &code)?;
-    sessions.register(&code, now_ms);
+    let creator = if uploader.uuid == 0 {
+        Actor::Console
+    } else {
+        Actor::Player(uploader.uuid)
+    };
+    sessions.register_by(&code, now_ms, creator);
     Ok(Uploaded { url, code })
 }
 
@@ -250,6 +287,7 @@ pub fn fetch_saved(bytebin: &dyn Bytebin, code: &str) -> Result<Value, LpError> 
 }
 
 /// Checks the session of a saved document and applies it.
+#[allow(dead_code)] // the unlimited form, used by tests and other callers
 pub fn apply_saved(
     sessions: &Sessions,
     service: &PermsService,
@@ -257,8 +295,37 @@ pub fn apply_saved(
     force: bool,
     now_ms: i64,
 ) -> Result<Report, LpError> {
+    apply_saved_as(sessions, service, doc, force, now_ms, &Actor::System)
+}
+
+/// [`apply_saved`] for a sender. With `security.limit_grants` on, the changes are checked
+/// first, on a copy of the data, for the sender and for the player that opened the session
+/// (each when it is a player). One change that breaks a rule refuses the whole batch: nothing
+/// is applied and the session stays open.
+pub fn apply_saved_as(
+    sessions: &Sessions,
+    service: &PermsService,
+    doc: &Value,
+    force: bool,
+    now_ms: i64,
+    sender: &Actor,
+) -> Result<Report, LpError> {
     let response = payload::parse_response(doc)?;
-    sessions.claim(&response.session_id, now_ms, force)?;
+    let creator = sessions.claim_by(&response.session_id, now_ms, force)?;
+    if service.limit_grants() {
+        let mut limited: Vec<Actor> = Vec::new();
+        for actor in [*sender, creator] {
+            if matches!(actor, Actor::Player(_)) && !limited.contains(&actor) {
+                limited.push(actor);
+            }
+        }
+        for actor in &limited {
+            if let Err(e) = apply::check_batch(service, &response, actor) {
+                sessions.release(&response.session_id);
+                return Err(e);
+            }
+        }
+    }
     Ok(apply::apply(service, &response))
 }
 
@@ -301,6 +368,7 @@ mod tests {
             ServiceSettings {
                 server: "main".to_owned(),
                 default_group: "default".to_owned(),
+                limit_grants: false,
             },
             clock,
         )

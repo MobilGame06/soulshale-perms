@@ -24,10 +24,11 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::LpError;
 use super::payload::{Change, EditedNode, HolderType, Response};
-use crate::error::PermsError;
+use crate::error::{PermsError, Violation};
 use crate::model::{ContextSet, Node, NodeKind};
-use crate::service::{HolderRef, PermsService, SetOutcome, TempMode, parse_uuid};
+use crate::service::{Actor, HolderRef, PermsService, SetOutcome, TempMode, parse_uuid};
 use crate::storage::json::valid_name;
 
 /// What an application did.
@@ -325,7 +326,20 @@ fn roll_back(service: &PermsService, p: &Planned) -> Result<(), PermsError> {
     Ok(())
 }
 
-fn apply_holders(service: &PermsService, planned: &[Planned], report: &mut Report) {
+/// Passes a violation of `limit_grants` on (it aborts the batch); other errors are warnings.
+fn refused(e: &PermsError) -> Result<(), Violation> {
+    match e {
+        PermsError::Limit(v) => Err(v.clone()),
+        _ => Ok(()),
+    }
+}
+
+fn apply_holders(
+    service: &PermsService,
+    actor: &Actor,
+    planned: &[Planned],
+    report: &mut Report,
+) -> Result<(), Violation> {
     let mut progress: Vec<Progress> = planned.iter().map(|_| Progress::default()).collect();
     // Removals first for every holder, so that no step of the sets can see a cycle that the
     // final state does not have.
@@ -334,10 +348,11 @@ fn apply_holders(service: &PermsService, planned: &[Planned], report: &mut Repor
             if pr.failed {
                 break;
             }
-            match service.unset_node(&p.holder, &node.key, &node.context, false) {
+            match service.unset_node_as(actor, &p.holder, &node.key, &node.context, false) {
                 Ok(true) => pr.removed += 1,
                 Ok(false) => {}
                 Err(e) => {
+                    refused(&e)?;
                     pr.failed = matches!(e, PermsError::Storage(_));
                     report
                         .warnings
@@ -351,12 +366,13 @@ fn apply_holders(service: &PermsService, planned: &[Planned], report: &mut Repor
             if pr.failed {
                 break;
             }
-            match service.set_node(&p.holder, node.clone(), TempMode::Replace) {
+            match service.set_node_as(actor, &p.holder, node.clone(), TempMode::Replace) {
                 Ok(SetOutcome::Added | SetOutcome::Replaced | SetOutcome::Extended(_)) => {
                     pr.set += 1;
                 }
                 Ok(SetOutcome::Unchanged | SetOutcome::Denied) => {}
                 Err(e) => {
+                    refused(&e)?;
                     pr.failed = matches!(e, PermsError::Storage(_));
                     report
                         .warnings
@@ -389,6 +405,7 @@ fn apply_holders(service: &PermsService, planned: &[Planned], report: &mut Repor
             report.holders_changed += usize::from(pr.removed + pr.set > 0);
         }
     }
+    Ok(())
 }
 
 fn apply_track(
@@ -465,14 +482,22 @@ fn apply_track(
     }
 }
 
-fn apply_deletions(service: &PermsService, response: &Response, report: &mut Report) {
+fn apply_deletions(
+    service: &PermsService,
+    actor: &Actor,
+    response: &Response,
+    report: &mut Report,
+) -> Result<(), Violation> {
     for id in &response.user_deletions {
         match strict_uuid(id) {
-            Some(uuid) => match service.delete_user(uuid) {
+            Some(uuid) => match service.delete_user_as(actor, uuid) {
                 Ok(()) => report.deleted += 1,
-                Err(e) => report
-                    .warnings
-                    .push(format!("user {id}: not deleted ({e})")),
+                Err(e) => {
+                    refused(&e)?;
+                    report
+                        .warnings
+                        .push(format!("user {id}: not deleted ({e})"));
+                }
             },
             None => report
                 .warnings
@@ -493,11 +518,14 @@ fn apply_deletions(service: &PermsService, response: &Response, report: &mut Rep
                 .push(format!("group {id:?}: not a valid group name, not deleted"));
             continue;
         }
-        match service.delete_group(id) {
+        match service.delete_group_as(actor, id) {
             Ok(()) => report.deleted += 1,
-            Err(e) => report
-                .warnings
-                .push(format!("group {id}: not deleted ({e})")),
+            Err(e) => {
+                refused(&e)?;
+                report
+                    .warnings
+                    .push(format!("group {id}: not deleted ({e})"));
+            }
         }
     }
     for id in &response.track_deletions {
@@ -514,10 +542,39 @@ fn apply_deletions(service: &PermsService, response: &Response, report: &mut Rep
                 .push(format!("track {id}: not deleted ({e})")),
         }
     }
+    Ok(())
 }
 
 /// Applies a converted response to the service.
 pub fn apply(service: &PermsService, response: &Response) -> Report {
+    // The system is never limited, so there is no violation to report.
+    apply_as(service, &Actor::System, response).unwrap_or_default()
+}
+
+/// Checks a whole batch for `actor` on a copy of the data: `Ok` when every change passes the
+/// limits of `security.limit_grants`, the first violation otherwise. Nothing real changes.
+pub fn check_batch(
+    service: &PermsService,
+    response: &Response,
+    actor: &Actor,
+) -> Result<(), LpError> {
+    let scratch = service
+        .scratch_copy()
+        .map_err(|e| LpError::Check(e.to_string()))?;
+    match apply_as(&scratch, actor, response) {
+        Ok(_) => Ok(()),
+        Err(violation) => Err(LpError::Limit(violation)),
+    }
+}
+
+/// [`apply`] on behalf of an actor. The first change that breaks a limit of
+/// `security.limit_grants` stops it with that violation; the caller then discards the data
+/// (the batch is checked on a copy first, see [`check_batch`]).
+pub fn apply_as(
+    service: &PermsService,
+    actor: &Actor,
+    response: &Response,
+) -> Result<Report, Violation> {
     let mut report = Report {
         warnings: response.warnings.clone(),
         ..Report::default()
@@ -529,14 +586,14 @@ pub fn apply(service: &PermsService, response: &Response) -> Report {
         .remove(&service.settings().default_group.to_ascii_lowercase());
     create_groups(service, response, &deleted, &mut report);
     let planned = plan_holders(service, response, &deleted, &mut report);
-    apply_holders(service, &planned, &mut report);
+    apply_holders(service, actor, &planned, &mut report)?;
     for change in &response.changes {
         if let Change::Track { id, groups } = change {
             apply_track(service, id, groups, &deleted, &mut report);
         }
     }
-    apply_deletions(service, response, &mut report);
-    report
+    apply_deletions(service, actor, response, &mut report)?;
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -561,6 +618,7 @@ mod tests {
             ServiceSettings {
                 server: "main".to_owned(),
                 default_group: "default".to_owned(),
+                limit_grants: false,
             },
             clock,
         )

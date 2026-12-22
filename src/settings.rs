@@ -36,7 +36,14 @@ impl Settings {
             } else {
                 default_group
             },
+            limit_grants: self.limit_grants(),
         }
+    }
+
+    /// Whether players may only grant what they hold and only edit below their own weight.
+    /// Anything but a boolean (or a missing key) means off.
+    pub fn limit_grants(&self) -> bool {
+        self.0.bool_or("security.limit_grants", false)
     }
 
     /// Ticks between sweeps of expired nodes.
