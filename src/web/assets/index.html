@@ -1,1 +1,1037 @@
-<!doctype html><title>Soulshale Perms</title>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Soulshale Perms</title>
+<style>
+/* ===== Theme ===== */
+:root {
+  --bg: #f4f5f8; --panel: #ffffff; --panel2: #eef0f5; --text: #1c2030; --muted: #61687c;
+  --border: #d5d9e3; --accent: #3b5bdb; --accent-text: #ffffff; --ok: #2b8a3e; --bad: #c92a2a;
+  --warn: #b35c00; --focus: #f08c00; --chip: #e3e7f2; --shadow: 0 2px 8px rgba(0,0,0,.12);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14161d; --panel: #1d2029; --panel2: #262a36; --text: #e6e8ef; --muted: #9aa1b5;
+    --border: #363b4b; --accent: #748ffc; --accent-text: #10131c; --ok: #69db7c; --bad: #ff8787;
+    --warn: #ffc078; --focus: #ffa94d; --chip: #2d3242; --shadow: 0 2px 10px rgba(0,0,0,.5);
+  }
+}
+* { box-sizing: border-box; }
+html, body, #root { margin: 0; height: 100%; }
+body { background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+h1, h2, h3 { margin: 0 0 .5em; line-height: 1.2; }
+h1 { font-size: 1.3rem; } h2 { font-size: 1.15rem; } h3 { font-size: 1rem; }
+a { color: var(--accent); }
+code, .mono { font-family: ui-monospace, Consolas, Menlo, monospace; font-size: .92em; }
+.muted { color: var(--muted); }
+.hidden { display: none !important; }
+
+/* ===== Layout ===== */
+.app { display: grid; grid-template-columns: 210px 1fr; grid-template-rows: 1fr auto; height: 100%; }
+nav.side { background: var(--panel); border-right: 1px solid var(--border); padding: 14px 10px; overflow: auto; grid-row: 1 / 3; }
+.brand { font-weight: 700; font-size: 1.1rem; padding: 4px 10px 14px; }
+nav.side a.navlink { display: block; padding: 8px 12px; margin: 2px 0; border-radius: 6px; color: var(--text); text-decoration: none; }
+nav.side a.navlink:hover { background: var(--panel2); }
+nav.side a.navlink[aria-current="page"] { background: var(--accent); color: var(--accent-text); font-weight: 600; }
+main { overflow: auto; padding: 18px; min-width: 0; }
+footer.status { grid-column: 2; background: var(--panel); border-top: 1px solid var(--border); padding: 5px 14px; color: var(--muted); display: flex; gap: 18px; flex-wrap: wrap; font-size: .85rem; }
+.split { display: grid; grid-template-columns: minmax(230px, 320px) 1fr; gap: 16px; align-items: start; }
+.card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 14px; margin-bottom: 14px; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; }
+.row.center { align-items: center; }
+.grow { flex: 1 1 auto; }
+.spacer { flex: 1; }
+@media (max-width: 760px) {
+  .app { grid-template-columns: 1fr; grid-template-rows: auto 1fr auto; }
+  nav.side { grid-row: auto; display: flex; flex-wrap: wrap; gap: 4px; border-right: 0; border-bottom: 1px solid var(--border); padding: 8px; }
+  .brand { padding: 6px 8px; }
+  footer.status { grid-column: 1; }
+  .split { grid-template-columns: 1fr; }
+}
+
+/* ===== Controls ===== */
+label { display: flex; flex-direction: column; gap: 3px; font-size: .85rem; color: var(--muted); }
+input, select, textarea { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; min-width: 0; }
+input[type=checkbox] { width: auto; }
+button, .btn { font: inherit; cursor: pointer; border: 1px solid var(--border); background: var(--panel2); color: var(--text); border-radius: 6px; padding: 6px 12px; text-decoration: none; display: inline-block; }
+button:hover, .btn:hover { border-color: var(--accent); }
+button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 600; }
+button.danger { color: var(--bad); border-color: var(--bad); }
+button.small { padding: 2px 8px; font-size: .85rem; }
+button:disabled { opacity: .5; cursor: not-allowed; }
+
+/* ===== Lists, tables, tabs ===== */
+ul.list { list-style: none; margin: 0; padding: 0; }
+ul.list li a { display: block; padding: 8px 10px; border-radius: 6px; color: var(--text); text-decoration: none; border: 1px solid transparent; }
+ul.list li a:hover { background: var(--panel2); }
+ul.list li a[aria-current="true"] { border-color: var(--accent); background: var(--panel2); }
+ul.list .sub { color: var(--muted); font-size: .82rem; }
+.tablewrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+th { color: var(--muted); font-weight: 600; font-size: .82rem; }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 12px; flex-wrap: wrap; }
+.tabs button { border: 0; border-bottom: 3px solid transparent; border-radius: 6px 6px 0 0; background: none; }
+.tabs button[aria-selected="true"] { border-bottom-color: var(--accent); font-weight: 600; }
+.chip { display: inline-block; background: var(--chip); border-radius: 10px; padding: 0 8px; margin: 1px 3px 1px 0; font-size: .8rem; }
+.badge { display: inline-block; border-radius: 4px; padding: 0 6px; font-size: .8rem; font-weight: 600; }
+.allow { color: var(--ok); } .deny { color: var(--bad); }
+.pill-online { background: var(--ok); color: var(--accent-text); }
+.error-text { color: var(--bad); }
+.preview { background: #202020; color: #aaaaaa; border-radius: 4px; padding: 1px 6px; font-family: ui-monospace, Consolas, monospace; white-space: pre-wrap; }
+
+/* ===== Dialog and toasts ===== */
+dialog { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 18px; max-width: min(520px, 92vw); box-shadow: var(--shadow); }
+dialog::backdrop { background: rgba(0,0,0,.5); }
+dialog .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
+#toasts { position: fixed; right: 14px; bottom: 44px; display: flex; flex-direction: column; gap: 8px; z-index: 50; max-width: min(420px, 90vw); }
+.toast { background: var(--panel); border: 1px solid var(--border); border-left: 5px solid var(--ok); border-radius: 6px; padding: 8px 12px; box-shadow: var(--shadow); overflow-wrap: anywhere; }
+.toast.error { border-left-color: var(--bad); }
+.login { max-width: 520px; margin: 12vh auto; text-align: center; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<div id="toasts" role="status" aria-live="polite"></div>
+<script>
+'use strict';
+
+/* ===================================================================
+ * Section: DOM helpers
+ * =================================================================== */
+
+/**
+ * Creates an element. Attributes starting with "on" and holding a function become listeners,
+ * `class`, `value`, `checked`, `disabled`, `selected` map to properties, `null`/`false` are skipped.
+ * Children may be strings (inserted as text), nodes, arrays or null.
+ * Never builds markup from strings, so server data cannot inject HTML.
+ * @param {string} tag
+ * @param {Object|null} [attrs]
+ * @param {...*} children
+ * @returns {HTMLElement}
+ */
+function h(tag, attrs, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
+    else if (k === 'class') el.className = v;
+    else if (k === 'value' || k === 'checked' || k === 'disabled' || k === 'selected') el[k] = v;
+    else el.setAttribute(k, v === true ? '' : String(v));
+  }
+  append(el, children);
+  return el;
+}
+
+/** Appends strings/nodes/arrays to a parent, skipping null-ish values. */
+function append(parent, children) {
+  for (const c of children) {
+    if (c === null || c === undefined || c === false) continue;
+    if (Array.isArray(c)) append(parent, c);
+    else parent.appendChild(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+}
+
+/** Removes all children of an element. */
+function clear(el) { while (el.firstChild) el.removeChild(el.firstChild); }
+
+/** Builds a labelled form field: returns a <label> wrapping the control. */
+function field(text, control) { return h('label', null, text, control); }
+
+/* ===================================================================
+ * Section: Formatting (durations, times, colour codes)
+ * =================================================================== */
+
+const UNIT_MS = { w: 604800000, d: 86400000, h: 3600000, m: 60000, s: 1000 };
+
+/**
+ * Parses a duration like "1d12h" (units w d h m s, weeks = 7 days, each unit once).
+ * @param {string} text
+ * @returns {{ms: number}|{error: string}}
+ */
+function parseDuration(text) {
+  text = text.trim();
+  if (!text) return { error: 'Duration is empty' };
+  let total = 0, num = null;
+  const seen = new Set();
+  for (const ch of text) {
+    if (ch >= '0' && ch <= '9') {
+      num = (num === null ? 0 : num) * 10 + (ch.charCodeAt(0) - 48);
+      if (num > 1e12) return { error: 'Duration is too large' };
+    } else if (/\s/.test(ch)) {
+      if (num !== null) return { error: 'Number ' + num + ' has no unit' };
+    } else if (ch === '+' || ch === '-') {
+      return { error: "Signs are not allowed in durations (found '" + ch + "')" };
+    } else {
+      const u = ch.toLowerCase();
+      if (!(u in UNIT_MS)) return { error: "Unknown unit '" + ch + "' (use w, d, h, m, s)" };
+      if (num === null) return { error: "Unit '" + ch + "' has no number" };
+      if (seen.has(u)) return { error: "Unit '" + u + "' is used twice" };
+      seen.add(u);
+      total += num * UNIT_MS[u];
+      num = null;
+    }
+  }
+  if (num !== null) return { error: 'Number ' + num + ' has no unit' };
+  if (total <= 0) return { error: 'Duration must be greater than zero' };
+  return { ms: total };
+}
+
+/** Formats remaining milliseconds as "1d 12h" (two largest units). */
+function fmtRemaining(ms) {
+  if (ms <= 0) return 'expired';
+  let s = Math.floor(ms / 1000);
+  const parts = [];
+  for (const [u, size] of [['w', 604800], ['d', 86400], ['h', 3600], ['m', 60], ['s', 1]]) {
+    if (s >= size) { parts.push(Math.floor(s / size) + u); s %= size; }
+    if (parts.length === 2) break;
+  }
+  return parts.join(' ') || '0s';
+}
+
+/** Formats a Unix-ms timestamp as local date and time. */
+function fmtTime(ms) { return new Date(ms).toLocaleString(); }
+
+const MC_COLORS = {
+  '0': '#000000', '1': '#0000aa', '2': '#00aa00', '3': '#00aaaa', '4': '#aa0000', '5': '#aa00aa',
+  '6': '#ffaa00', '7': '#aaaaaa', '8': '#555555', '9': '#5555ff', a: '#55ff55', b: '#55ffff',
+  c: '#ff5555', d: '#ff55ff', e: '#ffff55', f: '#ffffff'
+};
+
+/**
+ * Converts text with &-colour codes into a <span class="preview"> with coloured child spans.
+ * Only values from a fixed table (or validated #rrggbb) reach the style attribute.
+ * @param {string} text
+ * @returns {HTMLElement}
+ */
+function colorize(text) {
+  const root = h('span', { class: 'preview' });
+  let style = {};
+  let buf = '';
+  const flush = () => {
+    if (!buf) return;
+    const span = h('span', null, buf);
+    if (style.color) span.style.color = style.color;
+    if (style.bold) span.style.fontWeight = 'bold';
+    if (style.italic) span.style.fontStyle = 'italic';
+    const deco = [style.under ? 'underline' : '', style.strike ? 'line-through' : ''].filter(Boolean).join(' ');
+    if (deco) span.style.textDecoration = deco;
+    root.appendChild(span);
+    buf = '';
+  };
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '&' && i + 1 < text.length) {
+      const n = text[i + 1].toLowerCase();
+      const hex = /^#[0-9a-fA-F]{6}$/.exec(text.substr(i + 1, 7));
+      if (hex) { flush(); style = { color: hex[0] }; i += 7; continue; }
+      if (n in MC_COLORS) { flush(); style = { color: MC_COLORS[n] }; i++; continue; }
+      if ('lonmkr'.includes(n)) {
+        flush();
+        if (n === 'l') style.bold = true; else if (n === 'o') style.italic = true;
+        else if (n === 'n') style.under = true; else if (n === 'm') style.strike = true;
+        else if (n === 'r') style = {};
+        i++; continue;
+      }
+    }
+    buf += c;
+  }
+  flush();
+  if (!root.firstChild) root.textContent = '(empty)';
+  return root;
+}
+
+/* ===================================================================
+ * Section: API client
+ * =================================================================== */
+
+/**
+ * Calls the JSON API. Throws Error with a readable message on failure; a 401 flips the
+ * session flag so the login hint is shown.
+ * @param {string} method
+ * @param {string} path
+ * @param {*} [body]
+ * @returns {Promise<*>}
+ */
+async function api(method, path, body) {
+  const opts = { method, credentials: 'same-origin', headers: {} };
+  if (method !== 'GET') {
+    opts.headers['X-Perms'] = '1';
+    if (body !== undefined) {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(body);
+    }
+  }
+  let res;
+  try { res = await fetch(path, opts); }
+  catch (e) { throw new Error('Network error: the server is not reachable'); }
+  let data = null;
+  const text = await res.text();
+  if (text) { try { data = JSON.parse(text); } catch (e) { data = null; } }
+  if (res.status === 401) {
+    if (S.authed) { S.authed = false; stopTimers(); render(); }
+    throw new Error('Session expired');
+  }
+  if (!res.ok) throw new Error((data && data.error) || 'Request failed (HTTP ' + res.status + ')');
+  return data;
+}
+
+/** Encodes a path segment. */
+const enc = encodeURIComponent;
+
+/** Path prefix for node operations on a holder. */
+function holderPath(kind, id) { return '/api/holders/' + kind + '/' + enc(id); }
+
+/* ===================================================================
+ * Section: Application state
+ * =================================================================== */
+
+const S = {
+  authed: true,
+  info: null,        // /api/state
+  view: 'groups',    // groups | users | tracks | tools
+  sel: null,         // selected group name or user uuid
+  tab: 'perms',      // perms | parents | meta | effective
+  detail: null,      // detail of the selected group/user
+  search: '',        // user search text
+  results: null,     // user search results
+  verbose: { poll: false }
+};
+let tickers = [];    // countdown elements
+let timers = [];     // interval ids
+const NAME_RE = /^[a-z0-9_-]{1,64}$/;
+
+/** Stops all page timers (countdowns, verbose polling). */
+function stopTimers() { timers.forEach(clearInterval); timers = []; tickers = []; }
+
+/* ===================================================================
+ * Section: Toasts and dialogs
+ * =================================================================== */
+
+/**
+ * Shows a message for a few seconds.
+ * @param {string} msg
+ * @param {boolean} [isError]
+ */
+function toast(msg, isError) {
+  const t = h('div', { class: 'toast' + (isError ? ' error' : '') }, msg);
+  document.getElementById('toasts').appendChild(t);
+  setTimeout(() => t.remove(), isError ? 7000 : 3500);
+}
+
+/**
+ * Opens a modal <dialog>. Resolves with true (confirm), the entered string (when `input` is set)
+ * or null when cancelled.
+ * @param {{title:string, message?:string, label?:string, value?:string, input?:boolean,
+ *          ok?:string, danger?:boolean, validate?:function(string):string}} o
+ * @returns {Promise<*>}
+ */
+function dialog(o) {
+  return new Promise(resolve => {
+    let result = null;
+    const err = h('div', { class: 'error-text', role: 'alert' });
+    const input = o.input ? h('input', { type: 'text', value: o.value || '', autocomplete: 'off', spellcheck: 'false' }) : null;
+    const d = h('dialog', { 'aria-label': o.title },
+      h('form', { onsubmit: ev => {
+        ev.preventDefault();
+        if (input) {
+          const msg = o.validate ? o.validate(input.value.trim()) : '';
+          if (msg) { err.textContent = msg; return; }
+          result = input.value.trim();
+        } else result = true;
+        d.close();
+      } },
+        h('h2', null, o.title),
+        o.message ? h('p', null, o.message) : null,
+        input ? field(o.label || '', input) : null,
+        err,
+        h('div', { class: 'actions' },
+          h('button', { type: 'button', autofocus: !input, onclick: () => d.close() }, 'Cancel'),
+          h('button', { type: 'submit', class: o.danger ? 'primary danger' : 'primary' }, o.ok || 'OK'))));
+    d.addEventListener('close', () => { d.remove(); resolve(result); });
+    document.body.appendChild(d);
+    d.showModal();
+    if (input) input.select();
+  });
+}
+
+/** Confirm dialog helper. */
+function confirmDialog(title, message, ok) { return dialog({ title, message, ok: ok || 'Confirm', danger: true }); }
+
+/** Prompt for a group/track name. */
+function nameDialog(title, label, value, ok) {
+  return dialog({ title, label, value, input: true, ok, validate: v => NAME_RE.test(v) ? '' : 'Use 1-64 characters: a-z, 0-9, _ or -' });
+}
+
+/* ===================================================================
+ * Section: Data loading and actions
+ * =================================================================== */
+
+/** Reloads /api/state. */
+async function loadInfo() { S.info = await api('GET', '/api/state'); }
+
+/** Loads the detail of the selected group or user (or clears it). */
+async function loadDetail() {
+  S.detail = null;
+  if (!S.sel) return;
+  if (S.view === 'groups') S.detail = await api('GET', '/api/groups/' + enc(S.sel));
+  else if (S.view === 'users') S.detail = await api('GET', '/api/users/' + enc(S.sel));
+}
+
+/** Reloads everything the current view needs and re-renders. Errors become toasts. */
+async function refresh() {
+  try {
+    await loadInfo();
+    try { await loadDetail(); }
+    catch (e) { if (S.authed) { toast(e.message, true); S.detail = null; S.sel = null; setHash(); } }
+    if (S.view === 'users' && S.search !== null) await runSearch(false);
+  } catch (e) { if (S.authed) toast(e.message, true); }
+  render();
+}
+
+/**
+ * Runs an API action, toasts the result and refreshes.
+ * @param {function():Promise<*>} fn
+ * @param {string|function(*):string} [okMsg]
+ * @returns {Promise<boolean>} true on success
+ */
+async function act(fn, okMsg) {
+  try {
+    const r = await fn();
+    if (okMsg) toast(typeof okMsg === 'function' ? okMsg(r) : okMsg);
+    await refresh();
+    return true;
+  } catch (e) {
+    if (S.authed) toast(e.message, true);
+    return false;
+  }
+}
+
+/** Queries /api/users for the current search text. */
+async function runSearch(rerender) {
+  try {
+    S.results = await api('GET', '/api/users?limit=50&query=' + enc(S.search || ''));
+  } catch (e) { if (S.authed) toast(e.message, true); }
+  if (rerender) render();
+}
+
+/* ===================================================================
+ * Section: Routing (location.hash)
+ * =================================================================== */
+
+/** Writes the current view/selection into the hash without triggering a reload loop. */
+function setHash() {
+  let hash = '#/' + S.view;
+  if (S.sel && S.view === 'groups') hash = '#/group/' + enc(S.sel);
+  if (S.sel && S.view === 'users') hash = '#/user/' + enc(S.sel);
+  if (location.hash !== hash) history.replaceState(null, '', hash);
+}
+
+/** Applies location.hash to the state. */
+function readHash() {
+  const parts = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent);
+  const v = parts[0];
+  S.tab = 'perms';
+  if (v === 'group' || v === 'groups') { S.view = 'groups'; S.sel = parts[1] || null; }
+  else if (v === 'user' || v === 'users') { S.view = 'users'; S.sel = parts[1] || null; }
+  else if (v === 'tracks' || v === 'tools') { S.view = v; S.sel = null; }
+  else { S.view = 'groups'; S.sel = null; }
+}
+
+window.addEventListener('hashchange', () => { readHash(); stopTimers(); refresh(); });
+
+/* ===================================================================
+ * Section: Page shell (login hint, navigation, status bar)
+ * =================================================================== */
+
+/** Renders the complete page. */
+function render() {
+  const root = document.getElementById('root');
+  stopTimers();
+  const focusId = document.activeElement && document.activeElement.id;
+  clear(root);
+  if (!S.authed) { root.appendChild(loginView()); return; }
+  const main = h('main', { id: 'main', tabindex: '-1' });
+  root.appendChild(h('div', { class: 'app' }, navView(), main, statusView()));
+  if (S.info) {
+    if (S.view === 'groups') groupsView(main);
+    else if (S.view === 'users') usersView(main);
+    else if (S.view === 'tracks') tracksView(main);
+    else toolsView(main);
+  } else main.appendChild(h('p', { class: 'muted' }, 'Loading...'));
+  if (tickers.length) timers.push(setInterval(tickCountdowns, 1000));
+  if (focusId) { const f = document.getElementById(focusId); if (f) f.focus(); }
+}
+
+/** Login hint shown when the API answers 401. */
+function loginView() {
+  return h('div', { class: 'login card' },
+    h('h1', null, 'Soulshale Perms'),
+    h('p', null, 'You are not signed in (or your session expired).'),
+    h('p', null, 'Run ', h('code', null, '/perms editor'), ' in the server console or in game and open the link it prints.'),
+    h('button', { class: 'primary', onclick: () => { S.authed = true; refresh(); } }, 'Try again'));
+}
+
+/** Sidebar navigation. */
+function navView() {
+  const link = (view, text) => h('a', { class: 'navlink', href: '#/' + view, 'aria-current': S.view === view ? 'page' : null }, text);
+  return h('nav', { class: 'side', 'aria-label': 'Main' },
+    h('div', { class: 'brand' }, 'Soulshale Perms'),
+    link('groups', 'Groups'), link('users', 'Users'), link('tracks', 'Tracks'), link('tools', 'Tools'));
+}
+
+/** Footer status bar. */
+function statusView() {
+  const i = S.info || {};
+  return h('footer', { class: 'status' },
+    h('span', null, 'Server: ', i.server || '?'),
+    h('span', null, 'Default group: ', i.default_group || '?'),
+    h('span', null, 'Plugin version: ', i.version || '?'),
+    h('span', { class: 'spacer' }),
+    h('button', { class: 'small', onclick: logout }, 'Sign out'));
+}
+
+/** Ends the session. */
+async function logout() {
+  try { await api('POST', '/api/logout'); } catch (e) { /* ignored */ }
+  S.authed = false; render();
+}
+
+/** Updates all expiry countdown elements. */
+function tickCountdowns() {
+  const now = Date.now();
+  for (const t of tickers) t.el.textContent = fmtRemaining(t.at - now);
+}
+
+/** Creates a live countdown span for an expiry timestamp. */
+function countdown(at) {
+  const el = h('span', { title: fmtTime(at) }, fmtRemaining(at - Date.now()));
+  tickers.push({ el, at });
+  return el;
+}
+
+/* ===================================================================
+ * Section: Shared holder editor (tabs for groups and users)
+ * =================================================================== */
+
+/** Reads the three context inputs into an object (or undefined when all are empty). */
+function readContext(inputs) {
+  const ctx = {};
+  for (const k of ['server', 'world', 'gamemode']) {
+    const v = inputs[k].value.trim();
+    if (v) ctx[k] = v;
+  }
+  return Object.keys(ctx).length ? ctx : undefined;
+}
+
+/** Builds the server/world/gamemode inputs; returns {inputs, els}. */
+function contextFields() {
+  const inputs = {
+    server: h('input', { type: 'text', size: 10, placeholder: 'any' }),
+    world: h('input', { type: 'text', size: 10, placeholder: 'any' }),
+    gamemode: h('input', { type: 'text', size: 10, placeholder: 'any' })
+  };
+  return { inputs, els: [field('Server', inputs.server), field('World', inputs.world), field('Gamemode', inputs.gamemode)] };
+}
+
+/** Renders context chips for a node or an effective entry. */
+function chips(ctx) {
+  const out = [];
+  for (const k of ['server', 'world', 'gamemode']) if (ctx && ctx[k]) out.push(h('span', { class: 'chip' }, k + '=' + ctx[k]));
+  return out.length ? out : h('span', { class: 'muted' }, '-');
+}
+
+/** Converts the duration text to an absolute expiry; returns {expiry} or {error}. */
+function readExpiry(text) {
+  if (!text.trim()) return { expiry: undefined };
+  const d = parseDuration(text);
+  if (d.error) return { error: d.error };
+  return { expiry: Date.now() + d.ms };
+}
+
+/**
+ * Builds the tabbed editor for a group or user.
+ * @param {'group'|'user'} kind
+ * @param {string} id group name or user uuid
+ * @param {Object} d detail object
+ * @returns {HTMLElement}
+ */
+function holderEditor(kind, id, d) {
+  const tabs = [['perms', 'Permissions'], ['parents', kind === 'group' ? 'Parents' : 'Groups'], ['meta', 'Meta'], ['effective', 'Effective']];
+  const panel = h('div', { role: 'tabpanel', id: 'tabpanel' });
+  const bar = h('div', { class: 'tabs', role: 'tablist' }, tabs.map(([key, text]) =>
+    h('button', {
+      type: 'button', role: 'tab', id: 'tab-' + key, 'aria-selected': S.tab === key ? 'true' : 'false',
+      onclick: () => { S.tab = key; render(); },
+      onkeydown: ev => {
+        const idx = tabs.findIndex(t => t[0] === S.tab);
+        if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft') {
+          S.tab = tabs[(idx + (ev.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length][0];
+          render(); const b = document.getElementById('tab-' + S.tab); if (b) b.focus();
+        }
+      }
+    }, text)));
+  if (S.tab === 'perms') permsTab(panel, kind, id, d);
+  else if (S.tab === 'parents') parentsTab(panel, kind, id, d);
+  else if (S.tab === 'meta') metaTab(panel, kind, id, d);
+  else effectiveTab(panel, kind, id);
+  return h('div', null, bar, panel);
+}
+
+/* ---- Permissions tab ---- */
+
+/** Permission table with add form. */
+function permsTab(panel, kind, id, d) {
+  const nodes = d.nodes || [];
+  const base = holderPath(kind, id);
+  const rows = nodes.map(n => h('tr', null,
+    h('td', { class: 'mono' }, n.key),
+    h('td', null, h('button', {
+      class: 'small ' + (n.value ? 'allow' : 'deny'), 'aria-pressed': n.value ? 'true' : 'false',
+      title: 'Click to switch between allow and deny',
+      onclick: () => act(() => api('POST', base + '/nodes', { node: { ...n, value: !n.value }, mode: 'replace' }), 'Value changed')
+    }, n.value ? 'allow' : 'deny')),
+    h('td', null, n.expiry_ms ? countdown(n.expiry_ms) : h('span', { class: 'muted' }, 'permanent')),
+    h('td', null, chips(n.context)),
+    h('td', null, h('button', {
+      class: 'small danger', 'aria-label': 'Remove ' + n.key,
+      onclick: () => act(() => api('POST', base + '/unset', { key: n.key, context: n.context && Object.keys(n.context).length ? n.context : undefined }), 'Node removed')
+    }, 'Remove'))));
+  panel.appendChild(h('div', { class: 'card tablewrap' },
+    nodes.length ? h('table', null,
+      h('thead', null, h('tr', null, ['Node', 'Value', 'Expires', 'Context', ''].map(t => h('th', null, t)))),
+      h('tbody', null, rows)) : h('p', { class: 'muted' }, 'No nodes set.')));
+  panel.appendChild(addNodeForm(base));
+}
+
+/** Form to add a permission node. */
+function addNodeForm(base) {
+  const key = h('input', { type: 'text', required: true, placeholder: 'e.g. essentials.fly', autocomplete: 'off' });
+  const val = h('select', null, h('option', { value: 'true' }, 'allow'), h('option', { value: 'false' }, 'deny'));
+  const dur = h('input', { type: 'text', size: 8, placeholder: 'e.g. 1d12h' });
+  const mode = h('select', null, ['accumulate', 'replace', 'deny'].map(m => h('option', { value: m }, m)));
+  const ctx = contextFields();
+  const err = h('div', { class: 'error-text', role: 'alert' });
+  const form = h('form', { class: 'card', onsubmit: ev => {
+    ev.preventDefault();
+    const e = readExpiry(dur.value);
+    if (e.error) { err.textContent = e.error; dur.focus(); return; }
+    err.textContent = '';
+    const node = { key: key.value.trim(), value: val.value === 'true' };
+    if (e.expiry) node.expiry_ms = e.expiry;
+    const c = readContext(ctx.inputs); if (c) node.context = c;
+    if (!node.key) return;
+    act(() => api('POST', base + '/nodes', { node, mode: mode.value }), r => 'Node ' + (r && r.outcome || 'added'));
+  } },
+    h('h3', null, 'Add permission'),
+    h('div', { class: 'row' }, field('Permission key', key), field('Value', val),
+      field('Duration (optional)', dur), field('If it exists', mode), ctx.els,
+      h('button', { type: 'submit', class: 'primary' }, 'Add')),
+    err);
+  return form;
+}
+
+/* ---- Parents tab ---- */
+
+/** Computes the inheritance chain (breadth first) from direct parent names using /api/state. */
+function inheritanceChain(direct) {
+  const byName = new Map((S.info.groups || []).map(g => [g.name, g]));
+  const seen = new Set(), out = [];
+  let level = direct.slice(), depth = 1;
+  while (level.length && depth < 20) {
+    const next = [];
+    for (const name of level) {
+      if (seen.has(name)) continue;
+      seen.add(name);
+      out.push({ name, depth });
+      const g = byName.get(name);
+      if (g) next.push(...(g.parents || []));
+    }
+    level = next; depth++;
+  }
+  return out;
+}
+
+/** Parents/groups management. */
+function parentsTab(panel, kind, id, d) {
+  const base = holderPath(kind, id);
+  const parents = kind === 'group' ? (d.parents || []) : (d.groups || []);
+  const nodeFor = name => (d.nodes || []).find(n => n.key === 'group.' + name);
+  panel.appendChild(h('div', { class: 'card' },
+    h('h3', null, kind === 'group' ? 'Direct parents' : 'Groups'),
+    parents.length ? h('ul', { class: 'list' }, parents.map(p => {
+      const n = nodeFor(p);
+      return h('li', { class: 'row center' },
+        h('a', { href: '#/group/' + enc(p), style: 'display:inline-block' }, p),
+        n && n.expiry_ms ? h('span', { class: 'muted' }, 'expires in ', countdown(n.expiry_ms)) : null,
+        h('span', { class: 'spacer' }),
+        h('button', { class: 'small danger', 'aria-label': 'Remove parent ' + p,
+          onclick: () => act(() => api('POST', base + '/unparent', { group: p }), 'Parent removed') }, 'Remove'));
+    })) : h('p', { class: 'muted' }, 'None.')));
+  const sel = h('select', { required: true }, (S.info.groups || []).filter(g => kind !== 'group' || g.name !== id)
+    .map(g => h('option', { value: g.name }, g.name)));
+  const dur = h('input', { type: 'text', size: 8, placeholder: 'permanent' });
+  const mode = h('select', null, ['accumulate', 'replace'].map(m => h('option', { value: m }, m)));
+  const ctx = contextFields();
+  const err = h('div', { class: 'error-text', role: 'alert' });
+  panel.appendChild(h('form', { class: 'card', onsubmit: ev => {
+    ev.preventDefault();
+    const e = readExpiry(dur.value);
+    if (e.error) { err.textContent = e.error; return; }
+    err.textContent = '';
+    if (!sel.value) return;
+    const body = { group: sel.value, mode: mode.value };
+    if (e.expiry) body.expiry_ms = e.expiry;
+    const c = readContext(ctx.inputs); if (c) body.context = c;
+    act(() => api('POST', base + '/parents', body), r => 'Parent ' + (r && r.outcome || 'added'));
+  } },
+    h('h3', null, 'Add parent'),
+    h('div', { class: 'row' }, field('Group', sel), field('Duration (optional, temporary)', dur), field('If it exists', mode), ctx.els,
+      h('button', { type: 'submit', class: 'primary' }, 'Add')), err));
+  const chain = inheritanceChain(parents);
+  panel.appendChild(h('div', { class: 'card' }, h('h3', null, 'Inheritance'),
+    chain.length ? h('ol', null, chain.map(c => h('li', null, c.name, h('span', { class: 'muted' }, ' (depth ' + c.depth + ')'))))
+      : h('p', { class: 'muted' }, 'Nothing inherited.')));
+}
+
+/* ---- Meta tab ---- */
+
+/** Splits "prefix.<weight>.<text>" style keys. */
+function parseWeighted(key, prefix) {
+  if (!key.startsWith(prefix + '.')) return null;
+  const rest = key.slice(prefix.length + 1);
+  const dot = rest.indexOf('.');
+  if (dot < 1 || !/^-?\d+$/.test(rest.slice(0, dot))) return null;
+  return { weight: Number(rest.slice(0, dot)), text: rest.slice(dot + 1) };
+}
+
+/** Meta editor: weight/display name for groups, prefix, suffix and other meta. */
+function metaTab(panel, kind, id, d) {
+  const base = holderPath(kind, id);
+  if (kind === 'group') panel.appendChild(groupBasics(id, d));
+  if (kind === 'user') {
+    panel.appendChild(h('div', { class: 'card' }, h('h3', null, 'Resolved values'),
+      h('p', null, 'Prefix: ', d.prefix ? colorize(d.prefix) : h('span', { class: 'muted' }, 'none')),
+      h('p', null, 'Suffix: ', d.suffix ? colorize(d.suffix) : h('span', { class: 'muted' }, 'none')),
+      (d.meta || []).length ? h('ul', null, d.meta.map(([k, v]) => h('li', null, h('code', null, k), ' = ', String(v)))) : null));
+  }
+  const nodes = d.nodes || [];
+  for (const type of ['prefix', 'suffix']) {
+    const items = nodes.map(n => ({ n, p: parseWeighted(n.key, type) })).filter(x => x.p);
+    panel.appendChild(h('div', { class: 'card tablewrap' }, h('h3', null, type === 'prefix' ? 'Prefixes' : 'Suffixes'),
+      items.length ? h('table', null, h('thead', null, h('tr', null, ['Weight', 'Text', 'Preview', ''].map(t => h('th', null, t)))),
+        h('tbody', null, items.map(({ n, p }) => h('tr', null, h('td', null, String(p.weight)), h('td', { class: 'mono' }, p.text),
+          h('td', null, colorize(p.text)),
+          h('td', null, h('button', { class: 'small danger', onclick: () => act(() => api('POST', base + '/unset', { key: n.key, context: n.context }), 'Removed') }, 'Remove'))))))
+        : h('p', { class: 'muted' }, 'None.'),
+      weightedForm(base, type)));
+  }
+  const metas = nodes.filter(n => n.key.startsWith('meta.')).map(n => {
+    const rest = n.key.slice(5), dot = rest.indexOf('.');
+    return { n, k: dot > 0 ? rest.slice(0, dot) : rest, v: dot > 0 ? rest.slice(dot + 1) : '' };
+  });
+  const k = h('input', { type: 'text', required: true, autocomplete: 'off' });
+  const v = h('input', { type: 'text', autocomplete: 'off' });
+  panel.appendChild(h('div', { class: 'card tablewrap' }, h('h3', null, 'Other meta'),
+    metas.length ? h('table', null, h('thead', null, h('tr', null, ['Key', 'Value', ''].map(t => h('th', null, t)))),
+      h('tbody', null, metas.map(m => h('tr', null, h('td', { class: 'mono' }, m.k), h('td', { class: 'mono' }, m.v),
+        h('td', null, h('button', { class: 'small danger', onclick: () => act(() => api('POST', base + '/unset', { key: m.n.key, context: m.n.context }), 'Removed') }, 'Remove'))))))
+      : h('p', { class: 'muted' }, 'None.'),
+    h('form', { class: 'row', onsubmit: ev => {
+      ev.preventDefault();
+      if (k.value.includes('.')) { toast('The meta key must not contain a dot', true); return; }
+      act(() => api('POST', base + '/nodes', { node: { key: 'meta.' + k.value.trim() + '.' + v.value, value: true }, mode: 'replace' }), 'Meta saved');
+    } }, field('Key', k), field('Value', v), h('button', { type: 'submit', class: 'primary' }, 'Set'))));
+}
+
+/** Small form adding prefix.<weight>.<text> or suffix.<weight>.<text>. */
+function weightedForm(base, type) {
+  const w = h('input', { type: 'number', value: '10', style: 'width:6em' });
+  const t = h('input', { type: 'text', required: true, placeholder: '&c[Admin] ', autocomplete: 'off' });
+  const live = h('span', { 'aria-live': 'polite' }, colorize(''));
+  t.addEventListener('input', () => { live.replaceChildren(colorize(t.value)); });
+  return h('form', { class: 'row', onsubmit: ev => {
+    ev.preventDefault();
+    const weight = parseInt(w.value, 10);
+    if (Number.isNaN(weight)) { toast('Weight must be a number', true); return; }
+    act(() => api('POST', base + '/nodes', { node: { key: type + '.' + weight + '.' + t.value, value: true }, mode: 'accumulate' }), 'Saved');
+  } }, field('Weight', w), field(type === 'prefix' ? 'Prefix (&-codes)' : 'Suffix (&-codes)', t), live,
+    h('button', { type: 'submit', class: 'primary' }, 'Add'));
+}
+
+/** Weight and display name of a group. */
+function groupBasics(name, d) {
+  const w = h('input', { type: 'number', value: String(d.weight || 0), style: 'width:7em' });
+  const dn = h('input', { type: 'text', value: d.display_name || '', autocomplete: 'off' });
+  return h('div', { class: 'card' }, h('h3', null, 'Group settings'),
+    h('form', { class: 'row', onsubmit: ev => {
+      ev.preventDefault();
+      const weight = parseInt(w.value, 10);
+      if (Number.isNaN(weight)) { toast('Weight must be a number', true); return; }
+      act(() => api('POST', '/api/groups/' + enc(name) + '/weight', { weight }), 'Weight saved');
+    } }, field('Weight', w), h('button', { type: 'submit' }, 'Save weight')),
+    h('form', { class: 'row', onsubmit: ev => {
+      ev.preventDefault();
+      const val = dn.value.trim();
+      act(() => api('POST', '/api/groups/' + enc(name) + '/displayname', { name: val === '' ? null : val }), 'Display name saved');
+    } }, field('Display name (empty clears)', dn), h('button', { type: 'submit' }, 'Save name')));
+}
+
+/* ---- Effective tab ---- */
+
+/** Flattened permissions plus the check box. */
+function effectiveTab(panel, kind, id) {
+  const holder = h('div', { class: 'card tablewrap' }, h('p', { class: 'muted' }, 'Loading...'));
+  const result = h('div', { role: 'status', 'aria-live': 'polite' });
+  const node = h('input', { type: 'text', required: true, placeholder: 'permission to test', autocomplete: 'off' });
+  panel.appendChild(h('form', { class: 'card', onsubmit: async ev => {
+    ev.preventDefault();
+    try {
+      const r = await api('GET', '/api/check?kind=' + kind + '&id=' + enc(id) + '&node=' + enc(node.value.trim()));
+      clear(result);
+      const txt = r.result === true ? 'ALLOWED' : r.result === false ? 'DENIED' : 'not set';
+      result.appendChild(h('p', null, h('strong', { class: r.result === true ? 'allow' : r.result === false ? 'deny' : 'muted' }, txt),
+        r.matched_key ? [' via ', h('code', null, r.matched_key)] : null,
+        r.source ? [' from ', h('code', null, r.source)] : null));
+    } catch (e) { if (S.authed) toast(e.message, true); }
+  } }, h('h3', null, 'Check a permission'),
+    h('div', { class: 'row' }, field('Permission', node), h('button', { type: 'submit', class: 'primary' }, 'Check')), result));
+  panel.appendChild(holder);
+  api('GET', holderPath(kind, id) + '/effective').then(list => {
+    clear(holder);
+    holder.appendChild(h('h3', null, 'Effective permissions'));
+    if (!list.length) { holder.appendChild(h('p', { class: 'muted' }, 'Nothing effective.')); return; }
+    holder.appendChild(h('table', null, h('thead', null, h('tr', null, ['Node', 'Value', 'Source', 'Depth', 'Expires', 'Context'].map(t => h('th', null, t)))),
+      h('tbody', null, list.map(e => h('tr', null, h('td', { class: 'mono' }, e.key),
+        h('td', { class: e.value ? 'allow' : 'deny' }, e.value ? 'allow' : 'deny'),
+        h('td', null, String(e.source)), h('td', null, String(e.depth)),
+        h('td', null, e.expiry_ms ? countdown(e.expiry_ms) : '-'), h('td', null, chips(e.context)))))));
+    if (tickers.length && !timers.length) timers.push(setInterval(tickCountdowns, 1000));
+  }).catch(e => { clear(holder); if (S.authed) holder.appendChild(h('p', { class: 'error-text' }, e.message)); });
+}
+
+/* ===================================================================
+ * Section: Groups view
+ * =================================================================== */
+
+/** Groups list + detail. */
+function groupsView(main) {
+  const groups = (S.info.groups || []).slice().sort((a, b) => b.weight - a.weight || a.name.localeCompare(b.name));
+  const list = h('ul', { class: 'list' }, groups.map(g => h('li', null,
+    h('a', { href: '#/group/' + enc(g.name), 'aria-current': S.sel === g.name ? 'true' : null },
+      h('strong', null, g.name), g.display_name ? ' (' + g.display_name + ')' : '',
+      h('div', { class: 'sub' }, 'weight ' + g.weight + ' - ' + g.member_count + ' members - ' + g.node_count + ' nodes')))));
+  const name = h('input', { type: 'text', required: true, placeholder: 'new group name', 'aria-label': 'New group name', autocomplete: 'off' });
+  const create = h('form', { class: 'row', onsubmit: ev => {
+    ev.preventDefault();
+    const n = name.value.trim();
+    if (!NAME_RE.test(n)) { toast('Group names use 1-64 characters: a-z, 0-9, _ or -', true); return; }
+    act(() => api('POST', '/api/groups', { name: n }), 'Group created').then(ok => { if (ok) { S.sel = n; setHash(); refresh(); } });
+  } }, h('div', { class: 'grow' }, name), h('button', { type: 'submit', class: 'primary' }, 'Create'));
+  const left = h('div', { class: 'card' }, h('h2', null, 'Groups'), create, groups.length ? list : h('p', { class: 'muted' }, 'No groups.'));
+  const right = h('div', null);
+  if (S.sel && S.detail) right.appendChild(groupHeader(S.sel, S.detail)), right.appendChild(holderEditor('group', S.sel, S.detail));
+  else right.appendChild(h('div', { class: 'card muted' }, 'Select a group to edit it.'));
+  main.appendChild(h('div', { class: 'split' }, left, right));
+}
+
+/** Title and clone/rename/delete buttons of a group. */
+function groupHeader(name, d) {
+  const go = n => { S.sel = n; setHash(); refresh(); };
+  return h('div', { class: 'card row center' },
+    h('h2', { style: 'margin:0' }, name), d.display_name ? h('span', { class: 'muted' }, d.display_name) : null,
+    h('span', { class: 'spacer' }),
+    h('button', { onclick: async () => {
+      const to = await nameDialog('Clone group', 'Name of the copy', name + '-copy', 'Clone');
+      if (to && await act(() => api('POST', '/api/groups/' + enc(name) + '/clone', { to }), 'Group cloned')) go(to);
+    } }, 'Clone'),
+    h('button', { onclick: async () => {
+      const to = await nameDialog('Rename group', 'New name', name, 'Rename');
+      if (to && to !== name && await act(() => api('POST', '/api/groups/' + enc(name) + '/rename', { to }), 'Group renamed')) go(to);
+    } }, 'Rename'),
+    h('button', { class: 'danger', onclick: async () => {
+      if (!await confirmDialog('Delete group', 'Delete the group "' + name + '"? Members lose it and this cannot be undone.', 'Delete')) return;
+      if (await act(() => api('DELETE', '/api/groups/' + enc(name)), 'Group deleted')) go(null);
+    } }, 'Delete'));
+}
+
+/* ===================================================================
+ * Section: Users view
+ * =================================================================== */
+
+/** Users search, online list and detail. */
+function usersView(main) {
+  const q = h('input', { type: 'search', id: 'usersearch', value: S.search || '', placeholder: 'name or UUID', 'aria-label': 'Search users', autocomplete: 'off' });
+  let t = null;
+  q.addEventListener('input', () => { S.search = q.value; clearTimeout(t); t = setTimeout(() => runSearch(true), 300); });
+  const item = u => h('li', null, h('a', { href: '#/user/' + enc(u.uuid), 'aria-current': S.sel === u.uuid ? 'true' : null },
+    h('strong', null, u.name || u.uuid), h('div', { class: 'sub' }, (u.primary_group || '-') + ' - ' + u.uuid)));
+  const results = S.results || [];
+  const online = S.info.online || [];
+  const left = h('div', { class: 'card' }, h('h2', null, 'Users'),
+    h('div', { class: 'row' }, h('div', { class: 'grow' }, q)),
+    h('h3', { style: 'margin-top:12px' }, 'Search results'),
+    results.length ? h('ul', { class: 'list' }, results.map(item)) : h('p', { class: 'muted' }, S.search ? 'No users found.' : 'Type to search, or pick an online player.'),
+    h('h3', { style: 'margin-top:12px' }, 'Online (' + online.length + ')'),
+    online.length ? h('ul', { class: 'list' }, online.map(item)) : h('p', { class: 'muted' }, 'Nobody online.'));
+  const right = h('div', null);
+  if (S.sel && S.detail) right.appendChild(userHeader(S.sel, S.detail)), right.appendChild(holderEditor('user', S.sel, S.detail));
+  else right.appendChild(h('div', { class: 'card muted' }, 'Select a user to edit them.'));
+  main.appendChild(h('div', { class: 'split' }, left, right));
+  if (S.results === null) runSearch(true);
+}
+
+/** User header: primary group, tracks, clear, delete. */
+function userHeader(uuid, d) {
+  const prim = h('select', { 'aria-label': 'Primary group' }, (S.info.groups || []).map(g => h('option', { value: g.name, selected: g.name === d.primary_group }, g.name)));
+  const track = h('select', { 'aria-label': 'Track' }, (S.info.tracks || []).map(t => h('option', { value: t.name }, t.name)));
+  const move = dir => () => {
+    if (!track.value) { toast('There are no tracks', true); return; }
+    act(() => api('POST', '/api/users/' + enc(uuid) + '/' + dir, { track: track.value }),
+      r => (dir === 'promote' ? 'Promoted' : 'Demoted') + (r && r.to ? ' to ' + r.to : '') + (r && r.moved === 'end' ? ' (end of track)' : ''));
+  };
+  return h('div', { class: 'card' },
+    h('div', { class: 'row center' }, h('h2', { style: 'margin:0' }, d.name || uuid),
+      d.online ? h('span', { class: 'badge pill-online' }, 'online') : h('span', { class: 'badge muted' }, 'offline'),
+      h('span', { class: 'mono muted' }, uuid)),
+    h('div', { class: 'row', style: 'margin-top:10px' },
+      field('Primary group', prim),
+      h('button', { onclick: () => act(() => api('POST', '/api/users/' + enc(uuid) + '/primary', { group: prim.value }), 'Primary group set') }, 'Set'),
+      field('Track', track),
+      h('button', { onclick: move('promote') }, 'Promote'), h('button', { onclick: move('demote') }, 'Demote'),
+      h('span', { class: 'spacer' }),
+      h('button', { class: 'danger', onclick: async () => {
+        if (await confirmDialog('Clear user', 'Remove all permissions and groups of ' + (d.name || uuid) + '?', 'Clear'))
+          act(() => api('POST', '/api/users/' + enc(uuid) + '/clear'), 'User cleared');
+      } }, 'Clear'),
+      h('button', { class: 'danger', onclick: async () => {
+        if (!await confirmDialog('Delete user', 'Delete all data of ' + (d.name || uuid) + '? This cannot be undone.', 'Delete')) return;
+        if (await act(() => api('DELETE', '/api/users/' + enc(uuid)), 'User deleted')) { S.sel = null; setHash(); refresh(); }
+      } }, 'Delete')));
+}
+
+/* ===================================================================
+ * Section: Tracks view
+ * =================================================================== */
+
+/** Track list with ordered groups. */
+function tracksView(main) {
+  const tracks = S.info.tracks || [];
+  const name = h('input', { type: 'text', required: true, placeholder: 'new track name', 'aria-label': 'New track name', autocomplete: 'off' });
+  main.appendChild(h('div', { class: 'card' }, h('h2', null, 'Tracks'),
+    h('form', { class: 'row', onsubmit: ev => {
+      ev.preventDefault();
+      const n = name.value.trim();
+      if (!NAME_RE.test(n)) { toast('Track names use 1-64 characters: a-z, 0-9, _ or -', true); return; }
+      act(() => api('POST', '/api/tracks', { name: n }), 'Track created');
+    } }, name, h('button', { type: 'submit', class: 'primary' }, 'Create track'))));
+  if (!tracks.length) main.appendChild(h('p', { class: 'muted' }, 'No tracks yet.'));
+  for (const t of tracks) main.appendChild(trackCard(t));
+}
+
+/** One track card. */
+function trackCard(t) {
+  const base = '/api/tracks/' + enc(t.name);
+  const free = (S.info.groups || []).map(g => g.name).filter(n => !t.groups.includes(n));
+  const sel = h('select', { 'aria-label': 'Group to add to ' + t.name }, free.map(n => h('option', { value: n }, n)));
+  const idx = h('input', { type: 'number', min: '0', style: 'width:6em', placeholder: 'end' });
+  return h('section', { class: 'card', 'aria-label': 'Track ' + t.name },
+    h('div', { class: 'row center' }, h('h3', { style: 'margin:0' }, t.name), h('span', { class: 'spacer' }),
+      h('button', { class: 'danger small', onclick: async () => {
+        if (await confirmDialog('Delete track', 'Delete the track "' + t.name + '"?', 'Delete')) act(() => api('DELETE', base), 'Track deleted');
+      } }, 'Delete track')),
+    t.groups.length ? h('ol', null, t.groups.map(g => h('li', null, g, ' ',
+      h('button', { class: 'small danger', 'aria-label': 'Remove ' + g + ' from ' + t.name, onclick: () => act(() => api('POST', base + '/remove', { group: g }), 'Group removed') }, 'Remove'))))
+      : h('p', { class: 'muted' }, 'Empty track (lowest rank first).'),
+    h('form', { class: 'row', onsubmit: ev => {
+      ev.preventDefault();
+      if (!sel.value) return;
+      const body = { group: sel.value };
+      if (idx.value !== '') body.index = parseInt(idx.value, 10);
+      act(() => api('POST', base + '/add', body), 'Group added');
+    } }, field('Group', sel), field('Position (optional)', idx), h('button', { type: 'submit' }, 'Add group')));
+}
+
+/* ===================================================================
+ * Section: Tools view
+ * =================================================================== */
+
+/** Export, import, backup, verbose recording, reload. */
+function toolsView(main) {
+  main.appendChild(h('h2', null, 'Tools'));
+  main.appendChild(importExportCard());
+  main.appendChild(h('div', { class: 'card' }, h('h3', null, 'Backup and reload'), h('div', { class: 'row center' },
+    h('button', { onclick: () => act(() => api('POST', '/api/backup'), r => 'Backup written: ' + (r && r.file)) }, 'Create backup'),
+    h('button', { onclick: async () => {
+      if (await confirmDialog('Reload', 'Reload all data from storage? Unsaved in-memory changes are lost.', 'Reload')) act(() => api('POST', '/api/reload'), 'Reloaded');
+    } }, 'Reload from storage'))));
+  main.appendChild(verboseCard());
+}
+
+/** Export link and import form. */
+function importExportCard() {
+  const file = h('input', { type: 'file', accept: 'application/json,.json', id: 'importfile' });
+  const doImport = async () => {
+    const f = file.files && file.files[0];
+    if (!f) { toast('Choose a JSON file first', true); return; }
+    let bundle;
+    try { bundle = JSON.parse(await f.text()); } catch (e) { toast('Not valid JSON: ' + e.message, true); return; }
+    if (!bundle || typeof bundle !== 'object' || Array.isArray(bundle)) { toast('The file must contain a JSON object', true); return; }
+    if (!await confirmDialog('Import', 'Importing "' + f.name + '" replaces ALL groups, users and tracks. Continue?', 'Import and replace')) return;
+    if (await act(() => api('POST', '/api/import', bundle), 'Import complete')) { file.value = ''; }
+  };
+  return h('div', { class: 'card' }, h('h3', null, 'Export and import'),
+    h('div', { class: 'row center' }, h('a', { class: 'btn', href: '/api/export', download: 'perms-export.json' }, 'Download export')),
+    h('div', { class: 'row', style: 'margin-top:12px' }, field('Import file (replaces everything)', file),
+      h('button', { class: 'danger', onclick: doImport }, 'Import...')));
+}
+
+/** Verbose recording toggle with 2 s auto refresh. */
+function verboseCard() {
+  const body = h('tbody');
+  const status = h('span', { class: 'muted' }, 'Loading...');
+  const uuid = h('input', { type: 'text', placeholder: 'all players', size: 36, autocomplete: 'off', 'aria-label': 'Only record this UUID' });
+  let enabled = false;
+  const toggle = h('button', { 'aria-pressed': 'false' }, '...');
+  const paint = data => {
+    enabled = !!data.enabled;
+    toggle.textContent = enabled ? 'Stop recording' : 'Start recording';
+    toggle.setAttribute('aria-pressed', String(enabled));
+    status.textContent = enabled ? 'Recording (refreshing every 2 s)' : 'Not recording';
+    clear(body);
+    const entries = (data.entries || []).slice().reverse();
+    if (!entries.length) body.appendChild(h('tr', null, h('td', { colspan: 4, class: 'muted' }, 'No entries.')));
+    for (const e of entries) body.appendChild(h('tr', null, h('td', null, new Date(e.at_ms).toLocaleTimeString()), h('td', { class: 'mono' }, String(e.uuid || '')),
+      h('td', { class: 'mono' }, e.node), h('td', { class: e.result === true ? 'allow' : e.result === false ? 'deny' : 'muted' }, e.result === true ? 'allow' : e.result === false ? 'deny' : 'unset')));
+  };
+  const load = async () => {
+    try { paint(await api('GET', '/api/verbose')); } catch (e) { if (S.authed) status.textContent = e.message; }
+  };
+  toggle.addEventListener('click', async () => {
+    try {
+      const b = { enabled: !enabled };
+      if (b.enabled && uuid.value.trim()) b.uuid = uuid.value.trim();
+      await api('POST', '/api/verbose', b);
+      await load();
+    } catch (e) { if (S.authed) toast(e.message, true); }
+  });
+  load();
+  timers.push(setInterval(() => { if (enabled) load(); }, 2000));
+  return h('div', { class: 'card tablewrap' }, h('h3', null, 'Verbose permission checks'),
+    h('div', { class: 'row center' }, field('Only this UUID (optional)', uuid), toggle, status),
+    h('table', null, h('thead', null, h('tr', null, ['Time', 'User', 'Node', 'Result'].map(t => h('th', null, t)))), body));
+}
+
+/* ===================================================================
+ * Section: Start
+ * =================================================================== */
+
+readHash();
+refresh();
+</script>
+</body>
+</html>

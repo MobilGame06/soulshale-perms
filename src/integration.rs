@@ -85,21 +85,20 @@ pub(crate) fn placeholder(
         "suffix" => Some(view.suffix.clone().unwrap_or_default()),
         "group" | "primary_group" => Some(view.primary_group.clone()),
         "groups" => Some(view.groups.join(", ")),
-        _ => {
-            if let Some(key) = params.strip_prefix("meta_") {
-                Some(
-                    view.meta
-                        .iter()
-                        .find(|(k, _)| k.eq_ignore_ascii_case(key))
-                        .map(|(_, v)| v.clone())
-                        .unwrap_or_default(),
-                )
-            } else if let Some(node) = params.strip_prefix("has_") {
-                Some((view.set.check(node) == Some(true)).to_string())
-            } else {
-                None
-            }
-        }
+        _ => params
+            .strip_prefix("meta_")
+            .map(|key| {
+                view.meta
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_default()
+            })
+            .or_else(|| {
+                params
+                    .strip_prefix("has_")
+                    .map(|node| (view.set.check(node) == Some(true)).to_string())
+            }),
     }
 }
 
