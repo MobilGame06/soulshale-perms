@@ -19,6 +19,9 @@
 //!   every user inherits from it implicitly, without a stored `group.default` node.
 //! * A user's `primary_group` is shown first in `PlayerView::groups`; it is changed by
 //!   `set_primary_group`, promote and demote. Unknown groups are `NotFound`.
+//!   `set_primary_group` also makes the user a member (adds the `group.<name>` node when the
+//!   user holds none), so the primary group is always one the user inherits from. A primary
+//!   group that no longer exists shows as the default group in the view.
 //! * Temporary nodes use wall-clock milliseconds from the injected clock.
 //!   `TempMode::Accumulate` adds the new duration to an existing temporary entry,
 //!   `Replace` replaces an existing temporary entry only when the new expiry is later,
@@ -40,14 +43,14 @@
 //! * A permanent node set with `set_node` ignores the [`TempMode`]: it replaces whatever entry
 //!   with the same key and context exists.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::error::{PermsError, PermsResult};
 use crate::model::wildcard::{covering_wildcards, is_wildcard};
 use crate::model::{ContextSet, Group, HasNodes, Node, NodeKind, Track, User};
-use crate::resolve::effective::EffectiveSet;
+use crate::resolve::effective::{EffectiveSet, visible_path};
 use crate::resolve::inheritance::{GroupIndex, ResolvedNode, flatten, would_cycle};
 use crate::resolve::meta;
 use crate::storage::json::valid_name;
@@ -334,7 +337,14 @@ impl PermsService {
 
     /// The hot path: the player's decision for a node, `None` for unknown players and nodes
     /// nothing covers. Records the check when verbose logging is on.
+    ///
+    /// Synthetic visibility nodes (`soulshale-perms.visible.<path>`) are answered from what the
+    /// player may do below `<path>` and are not recorded.
     pub fn check(&self, uuid: u128, node: &str) -> Option<bool> {
+        if let Some(prefix) = visible_path(node) {
+            let st = self.read();
+            return st.online.get(&uuid)?.view.set.any_allowed_under(&prefix);
+        }
         let result = {
             let st = self.read();
             st.online.get(&uuid)?.view.set.check(node)
@@ -464,9 +474,10 @@ impl PermsService {
         }
     }
 
-    /// Users whose primary group or a `group.<name>` node is `group`.
+    /// Users whose primary group or a (not yet expired) `group.<name>` node is `group`.
     pub fn members_of(&self, group: &str) -> PermsResult<Vec<UserSummary>> {
         let group = norm_name("group", group)?;
+        let now = self.now();
         let st = self.read();
         if !st.groups.contains_key(&group) {
             return Err(not_found_group(&group));
@@ -476,6 +487,7 @@ impl PermsService {
             u.primary_group == group
                 || u.nodes.iter().any(|n| {
                     n.value
+                        && !n.is_expired(now)
                         && matches!(n.kind(), NodeKind::Parent(p) if p.eq_ignore_ascii_case(&group))
                 })
         })))
@@ -515,6 +527,11 @@ impl PermsService {
             return Err(PermsError::Invalid(format!(
                 "a node key needs 1 to {MAX_KEY_LEN} characters"
             )));
+        }
+        if node.key.chars().any(char::is_control) {
+            return Err(PermsError::Invalid(
+                "a node key cannot contain control characters".to_owned(),
+            ));
         }
         let now = self.now();
         if node.is_expired(now) {
@@ -673,12 +690,26 @@ impl PermsService {
             if !st.groups.contains_key(&target) {
                 return Err(not_found_group(&target));
             }
+            let default = &self.settings.default_group;
             self.edit_holder(st, &HolderRef::User(uuid), |edited, _| match edited {
-                Edited::User(u) if u.primary_group != target => {
-                    u.primary_group = target.clone();
-                    Ok(((), true))
+                Edited::User(u) => {
+                    let mut changed = u.primary_group != target;
+                    u.primary_group.clone_from(&target);
+                    // The primary group is one the user is in: add the membership when missing.
+                    let member = &target == default
+                        || u.nodes.iter().any(|n| {
+                            n.value
+                                && matches!(n.kind(), NodeKind::Parent(p) if p.eq_ignore_ascii_case(&target))
+                        });
+                    if !member {
+                        let node = Node::parent(&target);
+                        u.nodes.retain(|n| !n.same_entry(&node));
+                        u.nodes.push(node);
+                        changed = true;
+                    }
+                    Ok(((), changed))
                 }
-                _ => Ok(((), false)),
+                Edited::Group(_) => Ok(((), false)),
             })
         })
     }
@@ -885,6 +916,11 @@ impl PermsService {
                 "a display name has at most {MAX_DISPLAY_NAME_LEN} characters"
             )));
         }
+        if name.is_some_and(|n| n.chars().any(char::is_control)) {
+            return Err(PermsError::Invalid(
+                "a display name cannot contain control characters".to_owned(),
+            ));
+        }
         self.mutate(|st| {
             self.edit_holder(st, &HolderRef::Group(group.to_owned()), |edited, _| {
                 let nodes = edited.nodes_mut();
@@ -1000,11 +1036,15 @@ impl PermsService {
                 .get(&track_name)
                 .cloned()
                 .ok_or_else(|| not_found_track(&track_name))?;
-            self.edit_holder(st, &HolderRef::User(uuid), |edited, _| {
+            self.edit_holder(st, &HolderRef::User(uuid), |edited, groups| {
                 let Edited::User(user) = edited else {
                     return Err(PermsError::Invalid("not a user".to_owned()));
                 };
-                shift_user(user, &track, up, &self.settings.default_group, now)
+                let result = shift_user(user, &track, up, &self.settings.default_group, now)?;
+                match &result.0 {
+                    Moved::To { to, .. } if !groups.contains_key(to) => Err(not_found_group(to)),
+                    _ => Ok(result),
+                }
             })
         })
     }
@@ -1250,7 +1290,9 @@ impl PermsService {
             .clone();
         for change in changes {
             for listener in &listeners {
-                listener(change);
+                // A panicking listener must neither reach the caller of a finished mutation
+                // nor keep the other listeners from hearing the change.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| listener(change)));
             }
         }
     }
@@ -1453,10 +1495,12 @@ impl PermsService {
         let (groups, tracks) =
             load_groups_and_tracks(self.storage.as_ref(), &self.settings.default_group)?;
         let mut users = Vec::new();
-        for uuid in st.online.keys() {
-            if let Some(user) = self.storage.load_user(*uuid)? {
-                users.push(user);
-            }
+        for (uuid, online) in &st.online {
+            // A user the store no longer knows (replaced data) is back to the defaults.
+            let user = self.storage.load_user(*uuid)?.unwrap_or_else(|| {
+                User::new(*uuid, &online.user.name, &self.settings.default_group)
+            });
+            users.push(user);
         }
         st.groups = groups;
         st.tracks = tracks;
@@ -1496,13 +1540,12 @@ fn load_groups_and_tracks(
 /// Lower-cases a group or track name and validates it.
 fn norm_name(kind: &str, name: &str) -> PermsResult<String> {
     let lower = name.to_ascii_lowercase();
-    if valid_name(&lower) {
-        Ok(lower)
-    } else {
-        Err(PermsError::Invalid(format!(
+    if !valid_name(&lower) {
+        return Err(PermsError::Invalid(format!(
             "invalid {kind} name {name:?}: use 1 to 64 characters of a-z, 0-9, '_' and '-'"
-        )))
+        )));
     }
+    Ok(lower)
 }
 
 fn not_found_group(name: &str) -> PermsError {
@@ -1716,13 +1759,14 @@ fn reachable_groups(
             })
     }
     let mut seen: Vec<String> = Vec::new();
+    let mut known: HashSet<String> = HashSet::new();
     let mut stack: Vec<String> = parents_of(&user.nodes, ctx, now).collect();
     stack.push(default.to_owned());
     while let Some(name) = stack.pop() {
         let Some(group) = groups.get(&name) else {
             continue;
         };
-        if seen.contains(&name) {
+        if !known.insert(name.clone()) {
             continue;
         }
         stack.extend(parents_of(&group.nodes, ctx, now));
@@ -1741,13 +1785,19 @@ fn build_view(
 ) -> PlayerView {
     let resolved = flatten_for_user(groups, default, user, &ctx, now);
     let set = EffectiveSet::build(&resolved);
+    // A primary group that no longer exists (data replaced behind our back) shows as default.
+    let primary = if groups.contains_key(&user.primary_group) {
+        user.primary_group.clone()
+    } else {
+        default.to_owned()
+    };
     let mut others: Vec<(i32, String)> = reachable_groups(groups, default, user, &ctx, now)
         .into_iter()
-        .filter(|name| *name != user.primary_group)
+        .filter(|name| *name != primary)
         .map(|name| (groups.get(&name).map_or(0, Group::weight), name))
         .collect();
     others.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    let mut names = vec![user.primary_group.clone()];
+    let mut names = vec![primary.clone()];
     names.extend(others.into_iter().map(|(_, name)| name));
     PlayerView {
         uuid: user.uuid,
@@ -1755,7 +1805,7 @@ fn build_view(
         context: ctx,
         set,
         groups: names,
-        primary_group: user.primary_group.clone(),
+        primary_group: primary,
         prefix: meta::prefix(&resolved),
         suffix: meta::suffix(&resolved),
         meta: meta::all_meta(&resolved),
@@ -1764,17 +1814,35 @@ fn build_view(
 
 /// Parses a UUID given as 32 hex digits, with or without dashes.
 pub fn parse_uuid(text: &str) -> PermsResult<u128> {
-    let hex: String = text.chars().filter(|c| *c != '-').collect();
-    if hex.len() != 32 {
-        return Err(PermsError::Invalid(format!("{text} is not a UUID")));
+    let invalid = || PermsError::Invalid(format!("{text} is not a UUID"));
+    let hex: String = if text.len() == 36 {
+        // Dashes only at their usual places (8-4-4-4-12).
+        let dashes = [8, 13, 18, 23];
+        let well_formed = text
+            .bytes()
+            .enumerate()
+            .all(|(i, b)| (b == b'-') == dashes.contains(&i));
+        if !well_formed {
+            return Err(invalid());
+        }
+        text.chars().filter(|c| *c != '-').collect()
+    } else {
+        text.to_owned()
+    };
+    // `from_str_radix` would also take a leading `+`, so check the digits ourselves.
+    if hex.len() != 32 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(invalid());
     }
-    u128::from_str_radix(&hex, 16).map_err(|_| PermsError::Invalid(format!("{text} is not a UUID")))
+    u128::from_str_radix(&hex, 16).map_err(|_| invalid())
 }
 
 /// A UUID as 32 lower-case hex digits.
 pub fn format_uuid(uuid: u128) -> String {
     format!("{uuid:032x}")
 }
+
+#[cfg(test)]
+mod edge_tests;
 
 #[cfg(test)]
 mod tests {

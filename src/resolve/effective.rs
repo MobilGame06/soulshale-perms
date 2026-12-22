@@ -19,6 +19,21 @@ use super::inheritance::ResolvedNode;
 use crate::model::node::NodeKind;
 use crate::model::wildcard::is_wildcard;
 
+/// The namespace of the synthetic visibility nodes (`soulshale-perms.visible.<path>`).
+pub const VISIBLE_PREFIX: &str = "soulshale-perms.visible.";
+
+/// The prefix of the real nodes a visibility node stands for: `soulshale-perms.visible.user`
+/// gives `soulshale-perms.user`. `None` when `node` is not a visibility node. Only this
+/// branch allocates, so the hot path of ordinary nodes stays free of it.
+pub fn visible_path(node: &str) -> Option<String> {
+    let head = node.get(..VISIBLE_PREFIX.len())?;
+    if !head.eq_ignore_ascii_case(VISIBLE_PREFIX) {
+        return None;
+    }
+    let path = &node[VISIBLE_PREFIX.len()..];
+    (!path.is_empty()).then(|| format!("soulshale-perms.{path}"))
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct EffectiveSet {
     pub(crate) entries: HashMap<String, bool>,
@@ -70,6 +85,36 @@ impl EffectiveSet {
             }
         }
         self.entries.get("*").copied()
+    }
+
+    /// Whether anything at or below `prefix` is allowed: the logic behind the synthetic
+    /// visibility nodes (see [`visible_path`]).
+    ///
+    /// * `Some(true)`: an allowed entry exists whose key starts with `prefix.` (an exact node
+    ///   or a wildcard below it), or the entry for `prefix` itself or a wildcard covering it
+    ///   (`a.b.*`, `a.*`, `*`) allows it;
+    /// * `Some(false)`: nothing allowed lies below it and the most specific entry that covers
+    ///   `prefix` itself denies it;
+    /// * `None`: no opinion, the registered default of the visibility node decides.
+    pub fn any_allowed_under(&self, prefix: &str) -> Option<bool> {
+        if self.entries.is_empty() || prefix.is_empty() {
+            return None;
+        }
+        let prefix = prefix.to_ascii_lowercase();
+        let below = {
+            let mut s = String::with_capacity(prefix.len() + 1);
+            s.push_str(&prefix);
+            s.push('.');
+            s
+        };
+        if self
+            .entries
+            .iter()
+            .any(|(key, allowed)| *allowed && key.starts_with(&below))
+        {
+            return Some(true);
+        }
+        self.check(&prefix)
     }
 
     /// How many distinct permission keys the set holds.
@@ -293,6 +338,112 @@ mod tests {
         let s = set(&[("a", true), ("b", false), ("a", false), ("c.*", true)]);
         assert_eq!(s.len(), 3);
         assert!(!s.is_empty());
+    }
+
+    #[test]
+    fn visible_allowed_entry_below() {
+        let s = set(&[("p.user.permission.set", true)]);
+        assert_eq!(s.any_allowed_under("p.user"), Some(true));
+        assert_eq!(s.any_allowed_under("p.user.permission"), Some(true));
+        assert_eq!(s.any_allowed_under("p.user.parent"), None);
+        assert_eq!(s.any_allowed_under("p.track"), None);
+    }
+
+    #[test]
+    fn visible_wildcard_below_counts() {
+        let s = set(&[("p.user.permission.*", true)]);
+        assert_eq!(s.any_allowed_under("p.user"), Some(true));
+        assert_eq!(s.any_allowed_under("p.user.permission"), Some(true));
+        assert_eq!(s.any_allowed_under("p.user.meta"), None);
+    }
+
+    #[test]
+    fn visible_covering_wildcards_allow() {
+        assert_eq!(
+            set(&[("p.*", true)]).any_allowed_under("p.user.permission"),
+            Some(true)
+        );
+        assert_eq!(
+            set(&[("p.user.*", true)]).any_allowed_under("p.user"),
+            Some(true)
+        );
+        assert_eq!(
+            set(&[("p.user.*", true)]).any_allowed_under("p.track"),
+            None
+        );
+        assert_eq!(set(&[("*", true)]).any_allowed_under("p.track"), Some(true));
+    }
+
+    #[test]
+    fn visible_deny_wildcard_denies() {
+        assert_eq!(
+            set(&[("p.user.*", false)]).any_allowed_under("p.user"),
+            Some(false)
+        );
+        assert_eq!(
+            set(&[("p.user.*", false)]).any_allowed_under("p.user.meta"),
+            Some(false)
+        );
+        assert_eq!(
+            set(&[("*", false)]).any_allowed_under("p.track"),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn visible_exact_allow_beats_denied_wildcard() {
+        let s = set(&[("p.*", false), ("p.user.info", true)]);
+        assert_eq!(s.any_allowed_under("p.user"), Some(true));
+        assert_eq!(s.any_allowed_under("p.track"), Some(false));
+    }
+
+    #[test]
+    fn visible_denied_entries_below_do_not_count() {
+        let s = set(&[("p.user.info", false)]);
+        assert_eq!(s.any_allowed_under("p.user"), None);
+        let s = set(&[("*", true), ("p.user.info", false)]);
+        assert_eq!(s.any_allowed_under("p.user"), Some(true));
+    }
+
+    #[test]
+    fn visible_most_specific_wildcard_decides() {
+        let s = set(&[("*", true), ("p.*", false)]);
+        assert_eq!(s.any_allowed_under("p.user"), Some(false));
+        assert_eq!(s.any_allowed_under("other"), Some(true));
+    }
+
+    #[test]
+    fn visible_ignores_string_prefix_siblings() {
+        let s = set(&[("p.username.x", true)]);
+        assert_eq!(s.any_allowed_under("p.user"), None);
+    }
+
+    #[test]
+    fn visible_no_opinion_for_empty_inputs() {
+        assert_eq!(EffectiveSet::default().any_allowed_under("p.user"), None);
+        assert_eq!(set(&[("*", true)]).any_allowed_under(""), None);
+    }
+
+    #[test]
+    fn visible_query_is_case_insensitive() {
+        let s = set(&[("P.User.Info", true)]);
+        assert_eq!(s.any_allowed_under("p.USER"), Some(true));
+    }
+
+    #[test]
+    fn visible_path_maps_synthetic_nodes() {
+        assert_eq!(
+            visible_path("soulshale-perms.visible.user.permission").as_deref(),
+            Some("soulshale-perms.user.permission")
+        );
+        assert_eq!(
+            visible_path("Soulshale-Perms.Visible.track").as_deref(),
+            Some("soulshale-perms.track")
+        );
+        assert_eq!(visible_path("soulshale-perms.visible."), None);
+        assert_eq!(visible_path("soulshale-perms.user.info"), None);
+        assert_eq!(visible_path("minecraft.command.op"), None);
+        assert_eq!(visible_path("short"), None);
     }
 
     #[test]
