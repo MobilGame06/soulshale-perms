@@ -34,8 +34,9 @@ fn gated(name: &str) -> Command<Perms> {
     Command::<Perms>::literal(name).requires(&perm_node(name))
 }
 
+/// A permission node as one greedy argument: it may hold `*`, which a word argument refuses.
 fn node_argument(name: &str) -> Command<Perms> {
-    Command::<Perms>::argument(name, ArgType::Word)
+    Command::<Perms>::argument(name, ArgType::GreedyString)
         .suggests(|perms, _, req| Ok(permission_candidates(perms, req.remaining())))
 }
 
@@ -51,13 +52,7 @@ pub fn trees() -> Vec<Command<Perms>> {
     };
     vec![
         gated("search").then(run(node_argument("node"), search)),
-        gated("check").then(user().then(run(
-            node_argument("node").then(run(
-                Command::<Perms>::argument("args", ArgType::GreedyString),
-                check,
-            )),
-            check,
-        ))),
+        gated("check").then(user().then(run(node_argument("line"), check))),
         Command::<Perms>::literal("verbose")
             .requires(&perm_node("verbose"))
             .then(run(Command::<Perms>::literal("on"), verbose_on).then(run(user(), verbose_on)))

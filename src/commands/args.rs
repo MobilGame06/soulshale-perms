@@ -95,7 +95,18 @@ impl<'a, 'b> Cx<'a, 'b> {
 
     /// A text argument, empty when absent.
     pub fn arg(&self, name: &str) -> String {
-        self.inv.string(name).unwrap_or_default().to_owned()
+        let direct = self.inv.string(name).unwrap_or_default();
+        if !direct.is_empty() {
+            return direct.to_owned();
+        }
+        // `node` and `args` may come as one greedy `line` (a node can hold `*`).
+        let line = self.inv.string("line").unwrap_or_default().trim();
+        let (node, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        match name {
+            "node" => node.to_owned(),
+            "args" => rest.trim().to_owned(),
+            _ => String::new(),
+        }
     }
 
     pub fn say(&self, msg: Msg, args: &[&str]) -> Result<()> {

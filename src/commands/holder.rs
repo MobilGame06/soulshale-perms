@@ -89,9 +89,24 @@ pub(super) fn required_tail(
     arg.then(tail_argument(tail, kind, f))
 }
 
-fn node_argument() -> Command<Perms> {
-    Command::<Perms>::argument("node", ArgType::Word)
-        .suggests(|perms, _, req| Ok(permission_candidates(perms, req.remaining())))
+/// `<node> [tail]` as one greedy argument. A node may hold `*`, which a word argument refuses;
+/// [`Cx::arg`] splits the line into `node` and `args` again.
+pub(super) fn node_line(tail: Tail, kind: Kind, f: Handler) -> Command<Perms> {
+    run(
+        Command::<Perms>::argument("line", ArgType::GreedyString).suggests(move |perms, _, req| {
+            let remaining = req.remaining();
+            let Some((node, rest)) = remaining.split_once(char::is_whitespace) else {
+                return Ok(permission_candidates(perms, remaining));
+            };
+            let (slots, contexts) = tail_slots(perms, tail);
+            Ok(tail_suggestions(rest.trim_start(), &slots, &contexts)
+                .into_iter()
+                .map(|item| format!("{node} {item}"))
+                .collect())
+        }),
+        kind,
+        f,
+    )
 }
 
 pub(super) fn key_argument() -> Command<Perms> {
@@ -189,36 +204,25 @@ pub(super) fn context_tail(cx: &Cx<'_, '_>) -> Result<ContextSet, ArgError> {
 /// `permission set|unset|settemp|unsettemp|check|info`.
 pub fn permission_tree(kind: Kind) -> Command<Perms> {
     Command::<Perms>::literal("permission")
-        .then(gated("set", kind, "permission.set").then(optional_tail(
-            node_argument(),
-            Tail::Set,
-            kind,
-            permission_set,
-        )))
-        .then(gated("unset", kind, "permission.unset").then(optional_tail(
-            node_argument(),
+        .then(gated("set", kind, "permission.set").then(node_line(Tail::Set, kind, permission_set)))
+        .then(gated("unset", kind, "permission.unset").then(node_line(
             Tail::Context,
             kind,
             permission_unset,
         )))
+        .then(gated("settemp", kind, "permission.settemp").then(node_line(
+            Tail::Temp,
+            kind,
+            permission_settemp,
+        )))
         .then(
-            gated("settemp", kind, "permission.settemp").then(required_tail(
-                node_argument(),
-                Tail::Temp,
-                kind,
-                permission_settemp,
-            )),
-        )
-        .then(
-            gated("unsettemp", kind, "permission.unsettemp").then(optional_tail(
-                node_argument(),
+            gated("unsettemp", kind, "permission.unsettemp").then(node_line(
                 Tail::Context,
                 kind,
                 permission_unsettemp,
             )),
         )
-        .then(gated("check", kind, "permission.check").then(optional_tail(
-            node_argument(),
+        .then(gated("check", kind, "permission.check").then(node_line(
             Tail::Context,
             kind,
             permission_check,
