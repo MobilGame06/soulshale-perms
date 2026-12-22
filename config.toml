@@ -5,3 +5,21 @@
 server = "global"
 # The group every player is in without being a member.
 default_group = "default"
+# Seconds between sweeps that remove expired temporary nodes (1 to 3600).
+expiry_check_seconds = 10
+# Keep this many automatic backups (0 turns them off).
+backups = 10
+
+[provider]
+# Answer permission checks for every plugin and command of the server. When false the plugin
+# only manages data and offers the API.
+enabled = true
+
+[web]
+# The web editor. It listens on the bind address only; keep it on 127.0.0.1 unless you
+# put a reverse proxy with TLS in front of it.
+enabled = true
+bind = "127.0.0.1"
+port = 8765
+# Minutes a login stays valid without activity.
+session_minutes = 60
