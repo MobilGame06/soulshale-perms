@@ -12,6 +12,7 @@
 mod chat;
 mod commands;
 pub mod error;
+mod integration;
 mod lang;
 mod lifecycle;
 pub mod model;
@@ -60,6 +61,7 @@ impl Plugin for Perms {
         if settings.provider_enabled() {
             provider::register(load, perms.service.clone())?;
         }
+        integration::register(load, perms.service.clone())?;
         chat::register(load, perms.service.clone())?;
         lang::register(load)?;
         commands::register(load)?;
