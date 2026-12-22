@@ -268,7 +268,7 @@ source = "git+https://github.com/hthoene/soulshale?tag=v0.1.0-beta.35%2Bmc26.4.1
 
 [[package]]
 name = "soulshale-perms"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "flate2",
  "rustls",
