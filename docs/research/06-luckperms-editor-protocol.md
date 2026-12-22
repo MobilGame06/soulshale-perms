@@ -132,7 +132,7 @@ Each element (lines 182-188):
   nodes: [ NODE ]        // NodeJsonSerializer.serializeNodes(data), see 2.5
 }
 ```
-Note: the enum-to-string mapping for `type` is UNVERIFIED in this report (the enum is not in the files read). The editor uses `session.type` for change entries (S2 `store/index.js` `saveData`, line 834-838) and the response parser only accepts the strings `"user"` and `"group"` (S1 `WebEditorResponse.java` line 144). So the upload values must be exactly `"user"` and `"group"`.
+Note: VERIFIED in a second pass. `holder.getType().toString()` is `HolderType.toString()` (S1 `model/HolderType.java`), which returns `name().toLowerCase(Locale.ROOT)` for the constants `USER` and `GROUP`. So the upload values are exactly `"user"` and `"group"`, matching the response parser (S1 `WebEditorResponse.java` line 144) and the editor (S2 `store/index.js` `saveData`).
 
 Holders included: all groups, plus users (online, and up to 500 offline users when the `all` or `users` type is used). Source: `EditorCommand.execute` (`commands/misc/EditorCommand.java` lines 237-246) and `WebEditorRequest.includeMatchingUsers` (`MAX_USERS = 500`, line 75).
 
@@ -147,7 +147,7 @@ Source: `formTrack`, lines 190-195.
 
 ```
 {
-  type: string,          // node.getType().name().toLowerCase(Locale.ROOT)  (e.g. "permission", "inheritance", "prefix" - UNVERIFIED list, taken from the naming pattern only)
+  type: string,          // node.getType().name().toLowerCase(Locale.ROOT), VERIFIED list below
   key: string,           // node.getKey(), e.g. "essentials.fly"
   value: boolean,        // node.getValue()
   expiry?: number,       // epoch SECONDS, only if the node is temporary (line 58)
@@ -155,6 +155,8 @@ Source: `formTrack`, lines 190-195.
 }
 ```
 The `metadata.inheritanceOrigin` branch exists but is only used when `includeInheritanceOrigin` is true, which the upload does not use (line 92-ish, `serializeNodes` passes `false`).
+
+Node types, VERIFIED in a second pass against `api/src/main/java/net/luckperms/api/node/NodeType.java` and the `serializeNode` line `attributes.addProperty("type", node.getType().name().toLowerCase(Locale.ROOT))`. The constants that `Node#getType()` can return are `PERMISSION`, `REGEX_PERMISSION`, `INHERITANCE`, `PREFIX`, `SUFFIX`, `META`, `WEIGHT` and `DISPLAY_NAME`, so the strings are `permission`, `regex_permission`, `inheritance`, `prefix`, `suffix`, `meta`, `weight` and `display_name`. (`CHAT_META` and `META_OR_CHAT_META` are abstract and never returned.) `deserializeNode` ignores `type` and builds the node from `key` with `NodeBuilders.determineMostApplicable(key)`, so the key format decides what a node means when it comes back; the upload `type` is only a hint for the editor. The key formats `group.<name>`, `prefix.<weight>.<text>`, `suffix.<weight>.<text>`, `meta.<key>.<value>`, `weight.<n>` and `displayname.<text>` are not part of the files above and were not re-read; the Soulshale Perms node model uses them as designed.
 
 Context set serialisation (`ContextSetJsonSerializer.serialize`, S1 `context/serializer/ContextSetJsonSerializer.java` lines 60-76): keys are sorted; a single value is a string; multiple values are a sorted array of strings.
 
@@ -174,7 +176,7 @@ socket: {
 
 ### 2.8 Example upload (reconstructed, not captured from a live server)
 
-Values are placeholders. Node type names and the prefix key format are reconstructed from the LuckPerms naming pattern and were NOT read in the files above (UNVERIFIED for exact strings).
+Values are placeholders. The node type names are verified (section 2.5); the example document itself is reconstructed, not captured from a live server.
 
 ```json
 {
@@ -424,8 +426,8 @@ Option C (live socket with the hosted editor): needs ECDSA P-256 keypair, SPKI b
 ## 10. UNVERIFIED items (what could not be confirmed)
 
 1. The user wiki page https://luckperms.net/wiki/Web-Editor could not be read (the fetch returned only the title). The raw Markdown in https://github.com/LuckPerms/wiki (`Web-Editor.md`) returned 404. Nothing from the wiki is used in this report.
-2. Exact enum string values for `permissionHolders[].type` on the upload side (only `"user"` and `"group"` are confirmed from the response parser and editor; the Java `toString()` mapping is not read).
-3. Exact node `type` strings (`permission`, `inheritance`, `prefix`, ...) and the prefix/inheritance node key format in section 2.8 are reconstructed, not read from `NodeType` in the API.
+2. (Resolved) Holder `type` strings are `"user"` and `"group"` (section 2.3).
+3. (Partly resolved) Node `type` strings are verified (section 2.5). The key formats for prefix, suffix, meta, weight and display name nodes were not read from the upstream builders.
 4. Default bytebin lifetime and key length for `usercontent.luckperms.net` (section 7).
 5. Whether the production bytebin enforces the per-user-agent lifetime for `luckperms/editor`.
 6. The exact trust prompt flow in game (`EDITOR_SOCKET_UNTRUSTED` message and `TrustEditorCommand.java`) was not read in full.
@@ -437,3 +439,17 @@ Option C (live socket with the hosted editor): needs ECDSA P-256 keypair, SPKI b
 ## 11. Blocking items for an implementation
 
 None of the UNVERIFIED items blocks the one-shot flow (sections 2, 3, 6), provided the implementation accepts the reconstructed example values and checks the exact node `type` strings against the target LuckPerms API. The items that matter for production are item 4 (retention of bytebin pastes on the public host) and item 1 (the wiki was not read, so any user-facing behaviour described only there is missing).
+
+---
+
+## 12. Implementation in Soulshale Perms
+
+`/perms editor [builtin|luckperms]` and `/perms applyedits <code> [--force]` implement the one-shot flow of section 6 (no socket, no signatures). The code is in `src/luckperms/`: `payload.rs` (documents), `http.rs` (HTTPS client behind a trait), `apply.rs` (applying through the permission service), `mod.rs` (sessions).
+
+- Config section `[editor]`: `default`, `luckperms`, `luckperms_editor_url`, `luckperms_bytebin_url`. With `luckperms = false` the choice answers that it is disabled. Only `https://` bytebin URLs are accepted.
+- Privacy: the command says before uploading how many groups, tracks and online players go to which host. Offline users are never uploaded. The uploader name and UUID are part of the document (section 7), as LuckPerms itself sends them.
+- Our contexts are `server`, `world` and `gamemode`. A saved node with any other context key, or several values for one key, is skipped and reported as a warning; it is never applied without its context.
+- Expiry: epoch seconds on the wire, milliseconds inside. Upload rounds down, so a node never lives longer than it does here.
+- Sessions: kept in memory, 24 hours, at most 20. A code is claimed and marked done in one step before applying. `--force` skips the session checks but a document without `sessionId` is always refused.
+- The default group is never deleted. Users that are neither online nor stored are skipped with a warning. Groups our service cannot name (LuckPerms allows more characters) are reported, not created.
+- HTTP: `ureq` 3 with `rustls` (ring provider, bundled web roots) and `flate2` for the gzip of the upload. 10 second timeout, 1 MiB download limit, no redirects.

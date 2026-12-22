@@ -78,6 +78,35 @@ impl Settings {
         u64::try_from(minutes.clamp(1, 1440)).unwrap_or(60)
     }
 
+    /// What `/perms editor` opens without an argument: `builtin` or `luckperms`.
+    pub fn editor_default(&self) -> String {
+        self.0
+            .string_or("editor.default", "builtin")
+            .trim()
+            .to_ascii_lowercase()
+    }
+
+    /// Whether `/perms editor luckperms` may upload to the hosted editor.
+    pub fn luckperms_enabled(&self) -> bool {
+        self.0.bool_or("editor.luckperms", true)
+    }
+
+    /// The URL of the hosted LuckPerms editor.
+    pub fn luckperms_editor_url(&self) -> String {
+        self.0.string_or(
+            "editor.luckperms_editor_url",
+            "https://luckperms.net/editor/",
+        )
+    }
+
+    /// The bytebin server the editor data goes to.
+    pub fn luckperms_bytebin_url(&self) -> String {
+        self.0.string_or(
+            "editor.luckperms_bytebin_url",
+            "https://usercontent.luckperms.net/",
+        )
+    }
+
     /// Whether the chat line shows prefixes and suffixes.
     pub fn chat_enabled(&self) -> bool {
         self.0.bool_or("chat.enabled", true)

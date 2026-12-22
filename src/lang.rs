@@ -210,6 +210,47 @@ messages! {
         "<green>Web-Editor, Einmal-Link: <click:open_url:'{0}'><aqua><u>{0}</u></aqua></click>",
     }
     EditorUnavailable { "<red>The web editor is not available: {0}", "<red>Der Web-Editor ist nicht verfügbar: {0}" }
+    EditorBadMode {
+        "<red>Unknown editor <white>{0}<red>. Use <white>builtin<red> or <white>luckperms<red>.",
+        "<red>Unbekannter Editor <white>{0}<red>. Nutze <white>builtin<red> oder <white>luckperms<red>.",
+    }
+    EditorLpDisabled {
+        "<red>The LuckPerms editor is disabled (editor.luckperms = false in the config).",
+        "<red>Der LuckPerms-Editor ist abgeschaltet (editor.luckperms = false in der Config).",
+    }
+    EditorLpUploading {
+        "<yellow>Uploading {0} groups, {1} tracks and {2} online players with their permissions to <white>{3}<yellow>. Anyone with the link can read them.",
+        "<yellow>Lade {0} Gruppen, {1} Stufenleitern und {2} Spieler online mit ihren Berechtigungen zu <white>{3}<yellow> hoch. Jeder mit dem Link kann sie lesen.",
+    }
+    EditorLpLink {
+        "<green>LuckPerms editor: <click:open_url:'{0}'><aqua><u>{0}</u></aqua></click>",
+        "<green>LuckPerms-Editor: <click:open_url:'{0}'><aqua><u>{0}</u></aqua></click>",
+    }
+    EditorLpHint {
+        "<gray>Save in the editor, then run <white>/perms applyedits CODE<gray> with the code it shows.",
+        "<gray>Speichere im Editor und führe dann <white>/perms applyedits CODE<gray> mit dem angezeigten Code aus.",
+    }
+    EditorLpFailed { "<red>The upload failed: {0}", "<red>Der Upload ist fehlgeschlagen: {0}" }
+    ApplyBadCode { "<red><white>{0}<red> is not a valid editor code.", "<red><white>{0}<red> ist kein gültiger Editor-Code." }
+    ApplyBadFlag { "<red>Expected <white>--force<red>, got <white>{0}<red>.", "<red>Erwartet wurde <white>--force<red>, nicht <white>{0}<red>." }
+    ApplyFetching { "<gray>Downloading the saved changes from <white>{0}<gray> ...", "<gray>Lade die gespeicherten Änderungen von <white>{0}<gray> herunter ..." }
+    ApplyFailed { "<red>Could not apply the changes: {0}", "<red>Die Änderungen konnten nicht angewendet werden: {0}" }
+    ApplyUnknownSession {
+        "<red>This code does not belong to an editor session of this server run (or it is older than 24 hours). Use <white>--force<red> to apply it anyway.",
+        "<red>Dieser Code gehört zu keiner Editor-Sitzung dieses Serverlaufs (oder ist älter als 24 Stunden). Mit <white>--force<red> trotzdem anwenden.",
+    }
+    ApplySessionDone {
+        "<red>These changes were applied already. Use <white>--force<red> to apply them again.",
+        "<red>Diese Änderungen wurden schon angewendet. Mit <white>--force<red> erneut anwenden.",
+    }
+    ApplyNothing { "<green>The editor made no changes.", "<green>Der Editor hat nichts geändert." }
+    ApplyDone {
+        "<green>Applied: <white>{0}<green> holders changed, <white>{1}<green> nodes set, <white>{2}<green> removed, <white>{3}<green> tracks changed, <white>{4}<green> groups created, <white>{5}<green> deleted.",
+        "<green>Angewendet: <white>{0}<green> Einträge geändert, <white>{1}<green> Nodes gesetzt, <white>{2}<green> entfernt, <white>{3}<green> Stufenleitern geändert, <white>{4}<green> Gruppen erstellt, <white>{5}<green> gelöscht.",
+    }
+    ApplyWarningHead { "<yellow>{0} warnings:", "<yellow>{0} Warnungen:" }
+    ApplyWarning { "~<yellow> - {0}", "~<yellow> - {0}" }
+    ApplyMoreWarnings { "~<yellow> ... and {0} more", "~<yellow> ... und {0} weitere" }
     HelpHeader { "~<gold>--- Perms commands <gray>(page {0}/{1})<gold> ---", "~<gold>--- Perms-Befehle <gray>(Seite {0}/{1})<gold> ---" }
     HelpLine { "~<aqua>{0}<gray> - {1}", "~<aqua>{0}<gray> - {1}" }
 }

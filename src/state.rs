@@ -13,6 +13,8 @@ pub struct Perms {
     pub web: std::sync::Mutex<Option<crate::web::WebServer>>,
     /// The client language of every online player, for command messages.
     pub languages: std::sync::Mutex<crate::lang::Languages>,
+    /// The uploads to the hosted LuckPerms editor made by this process.
+    pub luckperms: Arc<crate::luckperms::Sessions>,
 }
 
 /// Locks a mutex and keeps going if another thread panicked while holding it.

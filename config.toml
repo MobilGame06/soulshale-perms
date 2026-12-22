@@ -7,7 +7,8 @@ server = "global"
 default_group = "default"
 # Seconds between sweeps that remove expired temporary nodes (1 to 3600).
 expiry_check_seconds = 10
-# Keep this many automatic backups (0 turns them off).
+# Backups are written by `/perms backup` and the web editor. Keep this many of them,
+# the oldest are removed (0 keeps all).
 backups = 10
 
 [provider]
@@ -27,3 +28,15 @@ bind = "127.0.0.1"
 port = 8765
 # Minutes a login stays valid without activity.
 session_minutes = 60
+
+[editor]
+# What `/perms editor` opens without an argument: "builtin" (the web editor above) or
+# "luckperms" (the hosted LuckPerms editor).
+default = "builtin"
+# Allow `/perms editor luckperms`. It uploads your groups, tracks and the online players with
+# their permissions to the public LuckPerms services; anyone with the link can read them.
+luckperms = true
+# The hosted editor; the code of the upload is appended.
+luckperms_editor_url = "https://luckperms.net/editor/"
+# Where the data is uploaded to and downloaded from (bytebin).
+luckperms_bytebin_url = "https://usercontent.luckperms.net/"

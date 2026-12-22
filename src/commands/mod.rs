@@ -18,7 +18,7 @@
 //! * Track commands, `soulshale-perms.track.<...>`: `create`, `delete`, `list`, `info`,
 //!   `append`, `insert`, `remove`.
 //! * General commands: `soulshale-perms.{search,check,verbose,info,reload,export,import,backup,
-//!   editor}`. `help` needs only the root node.
+//!   editor,applyedits}`. `help` needs only the root node.
 
 mod args;
 mod general;
@@ -183,9 +183,14 @@ const HELP: &[(&str, &str, &str)] = &[
         "Schreibt jetzt ein Backup",
     ),
     (
-        "/perms editor",
-        "Gives a one-time link to the web editor",
-        "Gibt einen Einmal-Link zum Web-Editor",
+        "/perms editor [builtin|luckperms]",
+        "Opens the built-in web editor or uploads to the LuckPerms editor",
+        "Öffnet den eingebauten Web-Editor oder lädt in den LuckPerms-Editor hoch",
+    ),
+    (
+        "/perms applyedits <code> [--force]",
+        "Applies the changes saved in the LuckPerms editor",
+        "Übernimmt die im LuckPerms-Editor gespeicherten Änderungen",
     ),
 ];
 
@@ -299,6 +304,7 @@ mod tests {
             "soulshale-perms.track.append",
             "soulshale-perms.verbose",
             "soulshale-perms.editor",
+            "soulshale-perms.applyedits",
         ] {
             assert!(nodes.iter().any(|n| n == expected), "{expected}");
         }

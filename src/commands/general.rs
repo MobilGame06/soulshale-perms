@@ -1,20 +1,24 @@
 //! The commands that are not about one user, group or track: `search`, `check`, `verbose`,
-//! `info`, `reload`, `export`, `import`, `backup` and `editor`.
+//! `info`, `reload`, `export`, `import`, `backup`, `editor` and `applyedits`.
 
 use std::path::PathBuf;
 
-use soulshale_plugin::Invocation;
 use soulshale_plugin::prelude::*;
+use soulshale_plugin::{Invocation, Sender};
 
 use super::args::{
-    Cx, Kind, MAX_LINES, now_ms, online_names, parse_context, perm_node, permission_candidates,
-    resolve_user, starting_with, target,
+    Cx, Kind, MAX_LINES, now_ms, online_names, owned, parse_context, perm_node,
+    permission_candidates, registered_nodes, resolve_user, starting_with, target,
 };
 use super::holder::check_report;
 use crate::error::{PermsError, PermsResult};
-use crate::lang::Msg;
+use crate::lang::{Lang, Msg, render};
+use crate::luckperms::apply::Report;
+use crate::luckperms::http::{UreqBytebin, host_of, valid_code};
+use crate::luckperms::payload::Uploader;
+use crate::luckperms::{self, LpError};
 use crate::service::{VerboseEntry, format_uuid};
-use crate::state::Perms;
+use crate::state::{Perms, uuid_to_u128};
 use crate::storage::backup::{prune_backups, read_bundle, write_backup};
 use crate::storage::json::atomic_write;
 use crate::storage::memory::MemoryStorage;
@@ -69,7 +73,22 @@ pub fn trees() -> Vec<Command<Perms>> {
             )),
         gated("import").then(run(file("file"), import)),
         run(gated("backup"), backup),
-        run(gated("editor"), editor),
+        run(gated("editor"), editor).then(run(
+            Command::<Perms>::argument("mode", ArgType::Word)
+                .suggests(|_, _, req| Ok(starting_with(req.remaining(), owned(&EDITOR_MODES)))),
+            editor,
+        )),
+        gated("applyedits").then(
+            run(
+                Command::<Perms>::argument("code", ArgType::Word),
+                apply_edits,
+            )
+            .then(run(
+                Command::<Perms>::argument("flag", ArgType::Word)
+                    .suggests(|_, _, req| Ok(starting_with(req.remaining(), owned(&["--force"])))),
+                apply_edits,
+            )),
+        ),
     ]
 }
 
@@ -321,11 +340,230 @@ fn backup(perms: &Perms, inv: &Invocation<'_>) -> Result<i32> {
     }
 }
 
+/// The choices of `/perms editor`.
+const EDITOR_MODES: [&str; 2] = ["builtin", "luckperms"];
+
+/// The most warning lines `applyedits` prints.
+const MAX_WARNING_LINES: usize = 7;
+
+/// Where the result of a background task goes: the console log or one player.
+#[derive(Clone, Copy)]
+enum Dest {
+    Console,
+    Player(Uuid),
+}
+
+impl Dest {
+    fn of(sender: Sender) -> Self {
+        match sender {
+            Sender::Player(uuid) => Self::Player(uuid),
+            _ => Self::Console,
+        }
+    }
+}
+
+/// MiniMessage markup as plain text for the log: tags are dropped, `\\<` becomes `<`.
+fn plain_of(markup: &str) -> String {
+    let mut out = String::with_capacity(markup.len());
+    let mut chars = markup.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.peek() == Some(&'<') => {
+                out.push('<');
+                chars.next();
+            }
+            '<' => {
+                for t in chars.by_ref() {
+                    if t == '>' {
+                        break;
+                    }
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Sends lines of markup to the sender from any thread. Players get them on their own
+/// owner; the console gets them in the log. A player who left is not an error.
+fn deliver(dest: Dest, lines: Vec<String>) {
+    let owner = match dest {
+        Dest::Console => Owner::Global,
+        Dest::Player(uuid) => match scheduler::owner_of_entity(uuid) {
+            Ok(owner) => owner,
+            Err(_) => return,
+        },
+    };
+    let sent = scheduler::run_on(owner, 0, move |_| {
+        for line in &lines {
+            match dest {
+                Dest::Console => soulshale_plugin::info!("{}", plain_of(line)),
+                Dest::Player(uuid) => Player::new(uuid).send(Text::mini(line))?,
+            }
+        }
+        Ok(())
+    });
+    if let Err(e) = sent {
+        soulshale_plugin::warn!("could not deliver a message: {e}");
+    }
+}
+
 fn editor(perms: &Perms, inv: &Invocation<'_>) -> Result<i32> {
     let cx = Cx::new(perms, inv);
-    match crate::web::login_url(perms) {
-        Ok(url) => cx.done(Msg::EditorLink, &[&url]),
-        Err(e) => cx.fail(Msg::EditorUnavailable, &[&e.to_string()]),
+    let typed = cx.arg("mode").to_ascii_lowercase();
+    let mode = if typed.is_empty() {
+        perms.settings.editor_default()
+    } else {
+        typed
+    };
+    match mode.as_str() {
+        "builtin" => match crate::web::login_url(perms) {
+            Ok(url) => cx.done(Msg::EditorLink, &[&url]),
+            Err(e) => cx.fail(Msg::EditorUnavailable, &[&e.to_string()]),
+        },
+        "luckperms" => editor_luckperms(perms, &cx),
+        other => cx.fail(Msg::EditorBadMode, &[other]),
+    }
+}
+
+/// Uploads to the hosted LuckPerms editor on a background thread.
+fn editor_luckperms(perms: &Perms, cx: &Cx<'_, '_>) -> Result<i32> {
+    if !perms.settings.luckperms_enabled() {
+        return cx.fail(Msg::EditorLpDisabled, &[]);
+    }
+    let bytebin_url = perms.settings.luckperms_bytebin_url();
+    let editor_url = perms.settings.luckperms_editor_url();
+    let data = luckperms::collect(&perms.service, registered_nodes());
+    let sender = cx.inv.sender();
+    let uploader = match sender {
+        Sender::Player(uuid) => Uploader {
+            name: Player::new(uuid)
+                .name()
+                .unwrap_or_else(|_| "Player".to_owned()),
+            uuid: uuid_to_u128(uuid),
+        },
+        _ => Uploader::console(),
+    };
+    cx.say(
+        Msg::EditorLpUploading,
+        &[
+            &data.groups.len().to_string(),
+            &data.tracks.len().to_string(),
+            &data.users.len().to_string(),
+            &host_of(&bytebin_url),
+        ],
+    )?;
+    let (lang, dest) = (cx.lang, Dest::of(sender));
+    let sessions = perms.luckperms.clone();
+    let started = scheduler::run_async(move || {
+        let result = UreqBytebin::new(&bytebin_url).and_then(|client| {
+            luckperms::upload(&client, &sessions, &editor_url, &data, &uploader, now_ms())
+        });
+        let lines = match result {
+            Ok(done) => vec![
+                render(lang, Msg::EditorLpLink, &[&done.url]),
+                render(lang, Msg::EditorLpHint, &[]),
+            ],
+            Err(e) => vec![render(lang, Msg::EditorLpFailed, &[&e.to_string()])],
+        };
+        deliver(dest, lines);
+    });
+    match started {
+        Ok(_) => Ok(1),
+        Err(e) => cx.fail(Msg::EditorLpFailed, &[&e.to_string()]),
+    }
+}
+
+/// The lines that tell what an application did: a summary and at most
+/// [`MAX_WARNING_LINES`] warnings.
+fn report_lines(lang: Lang, report: &Report) -> Vec<String> {
+    let mut lines = vec![if report.is_empty() {
+        render(lang, Msg::ApplyNothing, &[])
+    } else {
+        render(
+            lang,
+            Msg::ApplyDone,
+            &[
+                &report.holders_changed.to_string(),
+                &report.nodes_set.to_string(),
+                &report.nodes_removed.to_string(),
+                &report.tracks_changed.to_string(),
+                &report.groups_created.to_string(),
+                &report.deleted.to_string(),
+            ],
+        )
+    }];
+    if !report.warnings.is_empty() {
+        lines.push(render(
+            lang,
+            Msg::ApplyWarningHead,
+            &[&report.warnings.len().to_string()],
+        ));
+        for warning in report.warnings.iter().take(MAX_WARNING_LINES) {
+            lines.push(render(lang, Msg::ApplyWarning, &[warning]));
+        }
+        if report.warnings.len() > MAX_WARNING_LINES {
+            let more = (report.warnings.len() - MAX_WARNING_LINES).to_string();
+            lines.push(render(lang, Msg::ApplyMoreWarnings, &[&more]));
+        }
+    }
+    lines
+}
+
+/// The message for a failed application.
+fn apply_error_line(lang: Lang, error: &LpError) -> String {
+    match error {
+        LpError::UnknownSession => render(lang, Msg::ApplyUnknownSession, &[]),
+        LpError::SessionDone => render(lang, Msg::ApplySessionDone, &[]),
+        other => render(lang, Msg::ApplyFailed, &[&other.to_string()]),
+    }
+}
+
+/// `/perms applyedits <code> [--force]`: downloads on a background thread, applies on the
+/// global owner.
+fn apply_edits(perms: &Perms, inv: &Invocation<'_>) -> Result<i32> {
+    let cx = Cx::new(perms, inv);
+    let code = cx.arg("code");
+    let flag = cx.arg("flag");
+    if !flag.is_empty() && flag != "--force" {
+        return cx.fail(Msg::ApplyBadFlag, &[&flag]);
+    }
+    if !valid_code(&code) {
+        return cx.fail(Msg::ApplyBadCode, &[&code]);
+    }
+    let force = !flag.is_empty();
+    let bytebin_url = perms.settings.luckperms_bytebin_url();
+    cx.say(Msg::ApplyFetching, &[&host_of(&bytebin_url)])?;
+    let (lang, dest) = (cx.lang, Dest::of(inv.sender()));
+    let sessions = perms.luckperms.clone();
+    let service = perms.service.clone();
+    let started = scheduler::run_async(move || {
+        let fetched = UreqBytebin::new(&bytebin_url)
+            .and_then(|client| luckperms::fetch_saved(&client, &code));
+        let doc = match fetched {
+            Ok(doc) => doc,
+            Err(e) => return deliver(dest, vec![apply_error_line(lang, &e)]),
+        };
+        // The service may notify the game, so the change itself runs on the global owner.
+        let applied = scheduler::run_on(Owner::Global, 0, move |_| {
+            let lines = match luckperms::apply_saved(&sessions, &service, &doc, force, now_ms()) {
+                Ok(report) => report_lines(lang, &report),
+                Err(e) => vec![apply_error_line(lang, &e)],
+            };
+            deliver(dest, lines);
+            Ok(())
+        });
+        if let Err(e) = applied {
+            deliver(
+                dest,
+                vec![render(lang, Msg::ApplyFailed, &[&e.to_string()])],
+            );
+        }
+    });
+    match started {
+        Ok(_) => Ok(1),
+        Err(e) => cx.fail(Msg::ApplyFailed, &[&e.to_string()]),
     }
 }
 
@@ -360,5 +598,35 @@ mod tests {
         assert_eq!(clock_text(0), "00:00:00");
         assert_eq!(clock_text(86_399_000), "23:59:59");
         assert_eq!(clock_text(86_400_000 + 3_661_000), "01:01:01");
+    }
+
+    #[test]
+    fn markup_becomes_plain_log_text() {
+        assert_eq!(
+            plain_of("<green>Link: <click:open_url:'u'><aqua>u</aqua></click> \\<x>"),
+            "Link: u <x>"
+        );
+    }
+
+    #[test]
+    fn at_most_ten_lines_are_printed() {
+        let report = Report {
+            nodes_set: 1,
+            warnings: (0..30).map(|i| format!("w{i}")).collect(),
+            ..Report::default()
+        };
+        let lines = report_lines(Lang::En, &report);
+        assert_eq!(lines.len(), 10);
+        assert!(lines[9].contains("23"));
+        assert_eq!(report_lines(Lang::De, &Report::default()).len(), 1);
+    }
+
+    #[test]
+    fn apply_errors_have_their_own_messages() {
+        let unknown = apply_error_line(Lang::En, &LpError::UnknownSession);
+        let done = apply_error_line(Lang::En, &LpError::SessionDone);
+        let other = apply_error_line(Lang::En, &LpError::TooLarge);
+        assert!(unknown.contains("--force") && done.contains("--force"));
+        assert!(other.contains("larger"));
     }
 }

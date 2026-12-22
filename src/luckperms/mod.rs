@@ -1,0 +1,412 @@
+//! The hosted LuckPerms web editor, in its one-shot form.
+//!
+//! `/perms editor luckperms` uploads our groups, tracks and the online users to the public
+//! bytebin service of LuckPerms and gives the admin the link of the hosted editor. After the
+//! admin saved in the editor, `/perms applyedits <code>` downloads the saved document and
+//! applies it through the service. See `docs/research/06-luckperms-editor-protocol.md`.
+//!
+//! * [`payload`]: upload document and response document;
+//! * [`http`]: the HTTPS client behind the [`http::Bytebin`] trait;
+//! * [`apply`]: applying a saved document;
+//! * this file: sessions and the steps that tie the parts together.
+//!
+//! Nothing here runs a socket, signs anything or hosts anything.
+
+pub mod apply;
+pub mod http;
+pub mod payload;
+
+use std::fmt;
+use std::sync::Mutex;
+
+use serde_json::Value;
+
+use self::apply::Report;
+use self::http::{Bytebin, MAX_DOWNLOAD, valid_code, with_slash};
+use self::payload::{UploadData, Uploader};
+use crate::service::PermsService;
+
+/// How long an upload may be applied afterwards.
+pub const SESSION_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+/// How many uploads are remembered.
+pub const MAX_SESSIONS: usize = 20;
+
+/// What can go wrong talking to the hosted editor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LpError {
+    /// The network call failed.
+    Http(String),
+    /// The saved document is not what the editor writes.
+    BadResponse(String),
+    /// The code is not a bytebin key.
+    BadCode(String),
+    /// This process made no such upload (or it is older than 24 hours).
+    UnknownSession,
+    /// The upload was applied already.
+    SessionDone,
+    /// A document is bigger than allowed.
+    TooLarge,
+    /// Compressing or decompressing failed.
+    Encoding(String),
+}
+
+impl fmt::Display for LpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Http(why) => write!(f, "request failed: {why}"),
+            Self::BadResponse(why) => write!(f, "unusable document: {why}"),
+            Self::BadCode(code) => write!(f, "{code:?} is not a valid code"),
+            Self::UnknownSession => write!(f, "this session was not created by this server run"),
+            Self::SessionDone => write!(f, "this session was applied already"),
+            Self::TooLarge => write!(f, "the document is larger than {MAX_DOWNLOAD} bytes"),
+            Self::Encoding(why) => write!(f, "compression failed: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for LpError {}
+
+#[derive(Debug)]
+struct Entry {
+    code: String,
+    created_ms: i64,
+    done: bool,
+}
+
+/// The uploads of this process: code, creation time and whether it was applied. Held in memory
+/// only, so after a restart every code needs `--force`.
+#[derive(Debug, Default)]
+pub struct Sessions {
+    entries: Mutex<Vec<Entry>>,
+}
+
+impl Sessions {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Entry>> {
+        self.entries.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Remembers an upload; the oldest one goes when there are too many.
+    pub fn register(&self, code: &str, now_ms: i64) {
+        let mut entries = self.lock();
+        entries.retain(|e| now_ms.saturating_sub(e.created_ms) < SESSION_TTL_MS);
+        while entries.len() >= MAX_SESSIONS {
+            entries.remove(0);
+        }
+        entries.push(Entry {
+            code: code.to_owned(),
+            created_ms: now_ms,
+            done: false,
+        });
+    }
+
+    /// Checks that a saved document belongs to a pending upload and marks the upload done, in
+    /// one step, so two applications cannot both pass. `force` skips the checks.
+    pub fn claim(&self, code: &str, now_ms: i64, force: bool) -> Result<(), LpError> {
+        let mut entries = self.lock();
+        entries.retain(|e| now_ms.saturating_sub(e.created_ms) < SESSION_TTL_MS);
+        match entries.iter_mut().find(|e| e.code == code) {
+            None if force => Ok(()),
+            None => Err(LpError::UnknownSession),
+            Some(e) if e.done && !force => Err(LpError::SessionDone),
+            Some(e) => {
+                e.done = true;
+                Ok(())
+            }
+        }
+    }
+
+    /// How many uploads are remembered.
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.lock().len()
+    }
+
+    /// Whether no upload is remembered.
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// An upload that worked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Uploaded {
+    pub code: String,
+    /// The link to open in the browser.
+    pub url: String,
+}
+
+/// Collects what goes into an upload: all groups and tracks, the online users only.
+/// `extra_permissions` (for example the registered command nodes) join the known permissions.
+pub fn collect(service: &PermsService, extra_permissions: Vec<String>) -> UploadData {
+    let groups: Vec<_> = service
+        .group_names()
+        .iter()
+        .filter_map(|n| service.group(n))
+        .collect();
+    let tracks = service
+        .track_names()
+        .iter()
+        .filter_map(|n| service.track(n))
+        .collect();
+    let users = service
+        .online_uuids()
+        .into_iter()
+        .filter_map(|u| service.user(u).ok().flatten())
+        .collect();
+    let mut known = extra_permissions;
+    known.extend(
+        groups
+            .iter()
+            .flat_map(|g| g.nodes.iter())
+            .filter(|n| matches!(n.kind(), crate::model::NodeKind::Permission(_)))
+            .map(|n| n.key.clone()),
+    );
+    UploadData {
+        groups,
+        tracks,
+        users,
+        known_permissions: known,
+        server: service.settings().server,
+    }
+}
+
+/// Uploads the data, remembers the session and returns the editor link.
+pub fn upload(
+    bytebin: &dyn Bytebin,
+    sessions: &Sessions,
+    editor_url: &str,
+    data: &UploadData,
+    uploader: &Uploader,
+    now_ms: i64,
+) -> Result<Uploaded, LpError> {
+    let doc = payload::build_upload(data, uploader, now_ms, env!("CARGO_PKG_VERSION"));
+    let bytes = serde_json::to_vec(&doc).map_err(|e| LpError::Encoding(e.to_string()))?;
+    let code = bytebin.upload(&payload::gzip(&bytes)?)?;
+    if !valid_code(&code) {
+        return Err(LpError::BadCode(code));
+    }
+    sessions.register(&code, now_ms);
+    Ok(Uploaded {
+        url: format!("{}{code}", with_slash(editor_url)),
+        code,
+    })
+}
+
+/// Downloads a saved document and reads it as JSON.
+pub fn fetch_saved(bytebin: &dyn Bytebin, code: &str) -> Result<Value, LpError> {
+    if !valid_code(code) {
+        return Err(LpError::BadCode(code.to_owned()));
+    }
+    let mut bytes = bytebin.download(code)?;
+    if bytes.len() > MAX_DOWNLOAD {
+        return Err(LpError::TooLarge);
+    }
+    if bytes.starts_with(&[0x1f, 0x8b]) {
+        bytes = payload::gunzip(&bytes, MAX_DOWNLOAD)?;
+    }
+    serde_json::from_slice(&bytes).map_err(|e| LpError::BadResponse(e.to_string()))
+}
+
+/// Checks the session of a saved document and applies it.
+pub fn apply_saved(
+    sessions: &Sessions,
+    service: &PermsService,
+    doc: &Value,
+    force: bool,
+    now_ms: i64,
+) -> Result<Report, LpError> {
+    let response = payload::parse_response(doc)?;
+    sessions.claim(&response.session_id, now_ms, force)?;
+    Ok(apply::apply(service, &response))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::model::{ContextSet, Node};
+    use crate::service::{Clock, HolderRef, ServiceSettings};
+    use crate::storage::memory::MemoryStorage;
+
+    #[derive(Default)]
+    struct Fake {
+        uploads: Mutex<Vec<Vec<u8>>>,
+        documents: HashMap<String, Vec<u8>>,
+    }
+
+    impl Bytebin for Fake {
+        fn upload(&self, body: &[u8]) -> Result<String, LpError> {
+            let mut uploads = self.uploads.lock().expect("lock");
+            uploads.push(body.to_vec());
+            Ok(format!("key{}", uploads.len()))
+        }
+        fn download(&self, code: &str) -> Result<Vec<u8>, LpError> {
+            self.documents
+                .get(code)
+                .cloned()
+                .ok_or_else(|| LpError::Http("404".to_owned()))
+        }
+    }
+
+    fn service() -> PermsService {
+        let clock: Clock = Arc::new(|| 1_000);
+        PermsService::new(
+            Arc::new(MemoryStorage::new()),
+            ServiceSettings {
+                server: "main".to_owned(),
+                default_group: "default".to_owned(),
+            },
+            clock,
+        )
+        .expect("service")
+    }
+
+    #[test]
+    fn upload_registers_the_session_and_builds_the_link() {
+        let svc = service();
+        svc.set_node(
+            &HolderRef::Group("default".to_owned()),
+            Node::permission("a.b", true),
+            crate::service::TempMode::Replace,
+        )
+        .expect("node");
+        svc.player_joined(5, "Online", ContextSet::global())
+            .expect("join");
+        let fake = Fake::default();
+        let sessions = Sessions::default();
+        let data = collect(&svc, vec!["cmd.node".to_owned()]);
+        let done = upload(
+            &fake,
+            &sessions,
+            "https://luckperms.net/editor",
+            &data,
+            &Uploader::console(),
+            42,
+        )
+        .expect("upload");
+        assert_eq!(done.code, "key1");
+        assert_eq!(done.url, "https://luckperms.net/editor/key1");
+        assert_eq!(sessions.len(), 1);
+        let body = fake.uploads.lock().expect("lock")[0].clone();
+        let doc: Value = serde_json::from_slice(&payload::gunzip(&body, 1 << 20).expect("gunzip"))
+            .expect("json");
+        assert_eq!(doc["knownPermissions"], json!(["a.b", "cmd.node"]));
+        assert_eq!(doc["permissionHolders"].as_array().expect("array").len(), 2);
+        assert_eq!(doc["permissionHolders"][1]["type"], "user");
+        assert_eq!(doc["metadata"]["time"], 42);
+    }
+
+    #[test]
+    fn only_online_users_are_uploaded() {
+        let svc = service();
+        svc.player_joined(1, "A", ContextSet::global())
+            .expect("join");
+        svc.player_joined(2, "B", ContextSet::global())
+            .expect("join");
+        svc.player_left(2);
+        let data = collect(&svc, Vec::new());
+        assert_eq!(data.users.len(), 1);
+        assert_eq!(data.users[0].uuid, 1);
+    }
+
+    #[test]
+    fn fetch_reads_plain_and_gzipped_documents() {
+        let mut fake = Fake::default();
+        let text = br#"{"sessionId":"s"}"#;
+        fake.documents.insert("plain".to_owned(), text.to_vec());
+        fake.documents
+            .insert("packed".to_owned(), payload::gzip(text).expect("gzip"));
+        fake.documents.insert("junk".to_owned(), b"nope".to_vec());
+        assert_eq!(
+            fetch_saved(&fake, "plain").expect("plain")["sessionId"],
+            "s"
+        );
+        assert_eq!(
+            fetch_saved(&fake, "packed").expect("packed")["sessionId"],
+            "s"
+        );
+        assert!(matches!(
+            fetch_saved(&fake, "junk"),
+            Err(LpError::BadResponse(_))
+        ));
+        assert!(matches!(
+            fetch_saved(&fake, "../x"),
+            Err(LpError::BadCode(_))
+        ));
+        assert!(matches!(
+            fetch_saved(&fake, "absent"),
+            Err(LpError::Http(_))
+        ));
+    }
+
+    #[test]
+    fn a_session_applies_once() {
+        let svc = service();
+        let sessions = Sessions::default();
+        sessions.register("up1", 0);
+        let doc = json!({ "sessionId": "up1", "changes": [
+            { "type": "group", "id": "g1", "nodes": [{ "key": "x", "value": true }] }] });
+        let report = apply_saved(&sessions, &svc, &doc, false, 10).expect("first");
+        assert_eq!(report.groups_created, 1);
+        assert_eq!(
+            apply_saved(&sessions, &svc, &doc, false, 20),
+            Err(LpError::SessionDone)
+        );
+        assert!(apply_saved(&sessions, &svc, &doc, true, 30).is_ok());
+    }
+
+    #[test]
+    fn unknown_sessions_need_force() {
+        let svc = service();
+        let sessions = Sessions::default();
+        let doc = json!({ "sessionId": "other" });
+        assert_eq!(
+            apply_saved(&sessions, &svc, &doc, false, 0),
+            Err(LpError::UnknownSession)
+        );
+        assert!(apply_saved(&sessions, &svc, &doc, true, 0).is_ok());
+    }
+
+    #[test]
+    fn a_missing_session_id_fails_even_with_force() {
+        let svc = service();
+        let sessions = Sessions::default();
+        assert!(matches!(
+            apply_saved(&sessions, &svc, &json!({ "changes": [] }), true, 0),
+            Err(LpError::BadResponse(_))
+        ));
+    }
+
+    #[test]
+    fn sessions_expire_after_a_day() {
+        let sessions = Sessions::default();
+        sessions.register("a", 0);
+        assert!(sessions.claim("b", 0, false).is_err());
+        sessions.register("c", 0);
+        assert!(sessions.claim("c", SESSION_TTL_MS - 1, false).is_ok());
+        assert_eq!(
+            sessions.claim("a", SESSION_TTL_MS, false),
+            Err(LpError::UnknownSession)
+        );
+        assert!(sessions.is_empty());
+    }
+
+    #[test]
+    fn at_most_twenty_sessions_are_kept() {
+        let sessions = Sessions::default();
+        for i in 0..25 {
+            sessions.register(&format!("k{i}"), i);
+        }
+        assert_eq!(sessions.len(), MAX_SESSIONS);
+        assert_eq!(
+            sessions.claim("k0", 30, false),
+            Err(LpError::UnknownSession)
+        );
+        assert!(sessions.claim("k24", 30, false).is_ok());
+    }
+}

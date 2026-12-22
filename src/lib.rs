@@ -15,6 +15,7 @@ pub mod error;
 mod integration;
 mod lang;
 mod lifecycle;
+mod luckperms;
 pub mod model;
 mod provider;
 pub mod resolve;
@@ -55,6 +56,7 @@ impl Plugin for Perms {
             settings,
             web: std::sync::Mutex::new(None),
             languages: std::sync::Mutex::default(),
+            luckperms: Arc::default(),
         };
 
         lifecycle::register(load)?;
