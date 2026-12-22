@@ -94,7 +94,7 @@ Check what a player has:
 
 ## Commands
 
-`/perms` has the alias `/sperms`. `/perms help [page]` lists the commands in game. Names of
+`/perms` has the aliases `/sperms` and `/lp`. `/perms help [page]` lists the commands in game. Names of
 groups and tracks are lower case (`a-z`, `0-9`, `_`, `-`, up to 64 characters). A user is named
 by player name or UUID. The console can run every command.
 
@@ -422,7 +422,7 @@ Placeholders, namespace `perms` (the form is `%perms_<name>%`):
 
 ## How it differs from LuckPerms
 
-- Same ideas, different commands. Commands are `/perms` (alias `/sperms`) with their own
+- Same ideas, different commands. Commands are `/perms` (aliases `/sperms` and `/lp`) with their own
   syntax, not LuckPerms' `/lp`.
 - Storage is JSON files per group, track and user. There is no database, so there is no shared
   storage between servers.

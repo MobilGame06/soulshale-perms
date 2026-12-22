@@ -21,7 +21,7 @@ Facts about the Soulshale SDK come from `docs/research/` (sources cited there).
 
 ## 2. Feature scope
 
-P0 = must for 1.0, P1 = should, P2 = later. Syntax is our own: `/perms` (alias `/sperms`).
+P0 = must for 1.0, P1 = should, P2 = later. Syntax is our own: `/perms` (aliases `/sperms` and `/lp`).
 
 | Area | Feature | Prio |
 |---|---|---|
