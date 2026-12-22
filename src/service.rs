@@ -503,7 +503,7 @@ impl PermsService {
         }
         if indexed {
             let index = self.idx();
-            if index.is_built() {
+            if index.is_complete() {
                 return Ok(index.members(&group, now));
             }
         }
@@ -531,7 +531,7 @@ impl PermsService {
     pub fn find_user_by_name(&self, name: &str) -> PermsResult<Option<UserSummary>> {
         if self.ensure_index().is_ok() {
             let index = self.idx();
-            if index.is_built() {
+            if index.is_complete() {
                 return Ok(index.named(name).into_iter().next());
             }
         }
@@ -1248,7 +1248,11 @@ impl PermsService {
             if !bundle.groups.iter().any(|g| g.name == *default) {
                 bundle.groups.push(Group::new(default));
             }
-            self.storage.import(&bundle)?;
+            if let Err(e) = self.storage.import(&bundle) {
+                // A failed import may have been applied in part: do not trust the index.
+                self.idx().invalidate();
+                return Err(e);
+            }
             self.idx().replace_with(bundle.users.iter());
             self.reload_state(st)?;
             Ok(((), vec![Change::Everyone]))
@@ -1430,10 +1434,13 @@ impl PermsService {
                         "user {} could not be indexed: the file is missing or was set aside as corrupt",
                         format_uuid(uuid)
                     )),
-                    Err(e) => self.index_warning(format!(
-                        "user {} could not be indexed: {e}",
-                        format_uuid(uuid)
-                    )),
+                    Err(e) => {
+                        self.idx().mark_unreadable(uuid);
+                        self.index_warning(format!(
+                            "user {} could not be indexed: {e}",
+                            format_uuid(uuid)
+                        ))
+                    }
                 }
             }
             if self.idx().finish_build() {
@@ -1457,7 +1464,7 @@ impl PermsService {
     fn users_referring_to(&self, st: &State, group: &str) -> PermsResult<Vec<User>> {
         let ids = {
             let index = self.idx();
-            index.is_built().then(|| index.referring_to(group))
+            index.is_complete().then(|| index.referring_to(group))
         };
         let Some(ids) = ids else {
             return self.all_users(&st.online);

@@ -80,11 +80,26 @@ pub(super) struct UserIndex {
     touched: HashSet<u128>,
     /// Set when the index was dropped during a build: the build starts over.
     restart: bool,
+    /// Users whose file could not be read during the build. While any exist the index is not
+    /// a complete picture, so queries that must see every user fall back to reading storage.
+    unreadable: HashSet<u128>,
 }
 
 impl UserIndex {
     pub(super) fn is_built(&self) -> bool {
         self.built
+    }
+
+    /// Built and covering every stored user (no file was unreadable during the build).
+    pub(super) fn is_complete(&self) -> bool {
+        self.built && self.unreadable.is_empty()
+    }
+
+    /// Records a user whose file could not be read during a build.
+    pub(super) fn mark_unreadable(&mut self, uuid: u128) {
+        if self.building && !self.touched.contains(&uuid) {
+            self.unreadable.insert(uuid);
+        }
     }
 
     /// Records the saved state of a user. Ignored while the index does not exist yet.
@@ -95,6 +110,7 @@ impl UserIndex {
         if self.building {
             self.touched.insert(user.uuid);
         }
+        self.unreadable.remove(&user.uuid);
         self.put(user.uuid, Entry::of(user));
     }
 
@@ -106,6 +122,7 @@ impl UserIndex {
         if self.building {
             self.touched.insert(uuid);
         }
+        self.unreadable.remove(&uuid);
         self.remove(uuid);
     }
 
@@ -114,6 +131,7 @@ impl UserIndex {
         self.entries.clear();
         self.by_expiry.clear();
         self.touched.clear();
+        self.unreadable.clear();
         self.built = false;
         if self.building {
             self.restart = true;
@@ -136,6 +154,7 @@ impl UserIndex {
         self.building = true;
         self.restart = false;
         self.touched.clear();
+        self.unreadable.clear();
     }
 
     /// Adds a user read from storage during a build, unless it changed since.

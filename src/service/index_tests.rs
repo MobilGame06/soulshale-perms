@@ -2,7 +2,7 @@
 //! files that are not due, and the index must follow every change the service makes.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 
 use super::*;
 use crate::storage::json::JsonStorage;
@@ -17,6 +17,7 @@ struct Counting {
     loads: AtomicUsize,
     lists: AtomicUsize,
     id_lists: AtomicUsize,
+    fail_import: AtomicBool,
 }
 
 impl Counting {
@@ -26,6 +27,7 @@ impl Counting {
             loads: AtomicUsize::new(0),
             lists: AtomicUsize::new(0),
             id_lists: AtomicUsize::new(0),
+            fail_import: AtomicBool::new(false),
         })
     }
     fn loads(&self) -> usize {
@@ -87,7 +89,12 @@ impl Storage for Counting {
         self.inner.export()
     }
     fn import(&self, bundle: &Bundle) -> PermsResult<()> {
-        self.inner.import(bundle)
+        self.inner.import(bundle)?;
+        if self.fail_import.load(Ordering::SeqCst) {
+            // Applied, then reported as failed: the worst case for a cache.
+            return Err(PermsError::Storage("late failure".into()));
+        }
+        Ok(())
     }
 }
 
@@ -440,6 +447,7 @@ fn a_failed_user_load_is_reported_and_skipped_in_the_build() {
         loads: AtomicUsize::new(0),
         lists: AtomicUsize::new(0),
         id_lists: AtomicUsize::new(0),
+        fail_import: AtomicBool::new(false),
     }));
     let bundle = inner.inner.export().expect("export");
     store.0.inner.import(&bundle).expect("import");
@@ -449,6 +457,11 @@ fn a_failed_user_load_is_reported_and_skipped_in_the_build() {
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].contains("disk error"), "{warnings:?}");
     assert!(svc.take_index_warnings().is_empty());
+    // The index misses user 3, so it must not answer questions about all users: a group
+    // delete has to see the unreadable file (and fail) instead of leaving a dangling parent.
+    assert!(svc.delete_group("vip").is_err());
+    assert!(svc.group("vip").is_some());
+    assert!(svc.members_of("vip").is_err());
 }
 
 #[test]
@@ -490,4 +503,96 @@ fn json_user_ids_lists_names_without_opening_files() {
     assert_eq!(store.user_ids().expect("ids"), vec![1, 2, 3, 9]);
     // Nothing was read, so nothing was set aside.
     assert!(store.take_warnings().is_empty());
+}
+
+#[test]
+fn a_failed_import_does_not_leave_a_stale_index() {
+    let w = world(6);
+    w.svc.sweep_expired().expect("build");
+    let mut bundle = w.svc.export().expect("export");
+    bundle.users.truncate(2);
+    w.store.fail_import.store(true, Ordering::SeqCst);
+    assert!(w.svc.import(&bundle).is_err());
+    w.store.fail_import.store(false, Ordering::SeqCst);
+    // The store holds the import; the index must agree with it.
+    assert_eq!(w.store.inner.list_users().expect("l").len(), 2);
+    assert!(w.svc.find_user_by_name("user5").expect("find").is_none());
+    assert!(w.svc.find_user_by_name("user1").expect("find").is_some());
+}
+
+#[test]
+fn a_renamed_player_is_found_under_the_new_name_only() {
+    let w = world(3);
+    w.svc.sweep_expired().expect("build");
+    w.svc
+        .player_joined(2, "NewName", ContextSet::global())
+        .expect("join");
+    assert!(w.svc.find_user_by_name("user2").expect("f").is_none());
+    assert_eq!(
+        w.svc
+            .find_user_by_name("NEWNAME")
+            .expect("f")
+            .map(|u| u.uuid),
+        Some(2)
+    );
+}
+
+#[test]
+fn extreme_expiries_and_a_clock_going_backwards() {
+    let w = world(4);
+    put_temp(&w.store, 1, "min", i64::MIN);
+    put_temp(&w.store, 2, "max", i64::MAX);
+    put_temp(&w.store, 3, "soon", T0 + 10);
+    w.svc.sweep_expired().expect("build");
+    assert!(!stored_keys(&w.store, 1).contains(&"min".to_owned()));
+    assert!(stored_keys(&w.store, 2).contains(&"max".to_owned()));
+    w.now.store(T0 + 20, Ordering::SeqCst);
+    assert_eq!(w.svc.sweep_expired().expect("sweep"), 1);
+    // The clock jumps back: nothing is due, nothing breaks, the permanent data stays.
+    w.now.store(0, Ordering::SeqCst);
+    assert_eq!(w.svc.sweep_expired().expect("sweep"), 0);
+    w.now.store(i64::MAX, Ordering::SeqCst);
+    assert_eq!(w.svc.sweep_expired().expect("sweep"), 1);
+    assert!(!stored_keys(&w.store, 2).contains(&"max".to_owned()));
+}
+
+#[test]
+fn json_user_ids_skips_upper_case_directories_and_temp_files() {
+    let dir = TempDir::new();
+    let store = JsonStorage::open(dir.path()).expect("open");
+    store.save_user(&User::new(1, "x", "default")).expect("s");
+    let users = dir.path().join("users");
+    std::fs::write(users.join(format!("{:032X}.json", 0xabu128)), b"{}").expect("w");
+    std::fs::create_dir(users.join(format!("{:032x}.json", 5u128))).expect("dir");
+    std::fs::write(users.join(format!("{:032x}.json.tmp", 6u128)), b"{}").expect("w");
+    std::fs::write(users.join(format!("{:032x}.json.corrupt-1", 7u128)), b"{}").expect("w");
+    assert_eq!(store.user_ids().expect("ids"), vec![1]);
+}
+
+#[test]
+#[ignore = "timing run for 100k users; run with --ignored --nocapture"]
+fn timing_with_100k_users() {
+    use std::time::Instant;
+    let w = world(100_000);
+    for uuid in [10u128, 20, 30] {
+        put_temp(&w.store, uuid, "t", T0 + 10);
+    }
+    let t = Instant::now();
+    w.svc.sweep_expired().expect("build");
+    println!("build: {:?}", t.elapsed());
+    let t = Instant::now();
+    for _ in 0..100 {
+        w.svc.sweep_expired().expect("sweep");
+    }
+    println!("100 idle sweeps: {:?}", t.elapsed());
+    w.now.store(T0 + 20, Ordering::SeqCst);
+    let t = Instant::now();
+    assert_eq!(w.svc.sweep_expired().expect("sweep"), 3);
+    println!("sweep with 3 due: {:?}", t.elapsed());
+    let t = Instant::now();
+    let m = w.svc.members_of("vip").expect("m");
+    println!("members_of: {} in {:?}", m.len(), t.elapsed());
+    let t = Instant::now();
+    w.svc.find_user_by_name("user99999").expect("f");
+    println!("find by name: {:?}", t.elapsed());
 }

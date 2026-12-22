@@ -596,7 +596,10 @@ impl Storage for JsonStorage {
         let mut ids: Vec<u128> = self
             .json_files("users")?
             .into_iter()
-            .filter(|(stem, _)| stem.len() == 32 && stem.bytes().all(|b| b.is_ascii_hexdigit()))
+            // Lower-case only, like the names the service writes and `read_users` accepts.
+            .filter(|(stem, _)| {
+                stem.len() == 32 && stem.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            })
             .filter_map(|(stem, _)| u128::from_str_radix(&stem, 16).ok())
             .collect();
         ids.sort_unstable();
