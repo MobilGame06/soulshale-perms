@@ -1,0 +1,456 @@
+# Soulshale Perms
+
+A LuckPerms-style permissions plugin for a [Soulshale](https://soulshale.org) server. It is a
+native Soulshale plugin written in Rust. Groups, users, inheritance, temporary permissions and
+ranks, prefixes and suffixes, a `/perms` command tree (in game and on the console), a web
+editor, and an API for other plugins.
+
+**Version 0.1.0**, built against Soulshale `0.1.0-beta.35` for Minecraft `26.4.1`. The plugin
+needs plugin API `1.0`.
+
+## Features
+
+- **Groups.** Create, delete, rename, clone and list groups. Each group has a weight, an
+  optional display name, permissions, parents, prefixes, suffixes and meta.
+- **Users.** Every player that joins gets a user. A user has one primary group and any number of
+  parent groups. The default group (`general.default_group`, `default` unless changed) is
+  inherited by everybody and cannot be deleted or renamed.
+- **Inheritance by weight.** A user's groups are ordered: the primary group first, then the
+  others by descending weight. Cycles between groups are refused. A permission set on a heavier
+  group wins over the same permission on a lighter one.
+- **Permissions.** `true` or `false` per node, wildcards `a.b.*` and `*`, and negation
+  (`false` denies a node, also when a parent grants it). The most specific matching node wins.
+- **Temporary permissions, parents and meta.** Any node, parent or meta entry can expire after a
+  duration such as `30m`, `1d12h` or `2w`. Three modes decide what happens when a temporary
+  entry already exists: `accumulate`, `replace` and `deny`.
+- **Contexts.** Nodes can be limited with `server=<name>`. `world=` and `gamemode=` are stored
+  and shown, but not applied yet (see Limitations).
+- **Tracks.** An ordered ladder of groups. `promote` and `demote` move a user one step along it.
+- **Prefixes, suffixes and meta.** Each prefix or suffix has a weight; the highest weight wins
+  (no stacking). Key-value meta is available to other plugins and placeholders.
+- **Chat.** Players with a prefix or suffix get it around their name in the chat line.
+- **Web editor.** A small browser UI on the server (loopback only by default), with a one-time
+  login link from `/perms editor`.
+- **API for other plugins.** A groups provider (primary group, groups, prefix, suffix, meta) and
+  placeholders under the `perms` namespace.
+- **Storage.** One JSON file per group, track and user, written atomically. Corrupt files are
+  set aside, never overwritten. Manual backups, export and import.
+
+## Installation
+
+1. Download `soulshale-perms-<version>.soul` from the releases and put it as it is into the
+   server's `plugins/` folder. Check it against `SHA256SUMS`.
+2. Start the server once. The folder `plugins/soulshale-perms/` is created with `config.toml`
+   (the defaults shown in [Configuration](#configuration)) and the data folders.
+3. Operators get every `/perms` node by default. Other players need the nodes granted to them
+   through the plugin (see the quick start).
+
+The plugin answers permission checks for every plugin and every command a player runs. Only one
+permission provider can be active on a server; see Limitations.
+
+## Quick start
+
+Create a group and give it permissions, a weight and a prefix:
+
+```
+/perms creategroup admin
+/perms group admin permission set essentials.fly true
+/perms group admin permission set worldedit.* true
+/perms group admin setweight 100
+/perms group admin prefix add 100 &c[Admin] &f
+```
+
+Put a player into the group, and give a temporary membership of another group:
+
+```
+/perms creategroup vip
+/perms user Steve parent add admin
+/perms user Steve parent addtemp vip 1d12h
+```
+
+Give a permission only on the server named by `general.server` (`global` by default), for one day:
+
+```
+/perms user Steve permission settemp essentials.fly true 1d replace server=global
+```
+
+Create a track and promote a player along it:
+
+```
+/perms createtrack staff
+/perms track staff append member
+/perms track staff append mod
+/perms track staff append admin
+/perms user Steve promote staff
+```
+
+Check what a player has:
+
+```
+/perms user Steve info
+/perms check Steve essentials.fly
+```
+
+## Commands
+
+`/perms` has the alias `/sperms`. `/perms help [page]` lists the commands in game. Names of
+groups and tracks are lower case (`a-z`, `0-9`, `_`, `-`, up to 64 characters). A user is named
+by player name or UUID. The console can run every command.
+
+Optional `[context]` is one or more of `server=<name>`, `world=<name>`, `gamemode=<name>`, each
+at most once. `<duration>` is a number with the units `s`, `m`, `h`, `d`, `w`, combined if needed
+(`30m`, `1d12h`, `1h30m5s`). `[mode]` is `accumulate`, `replace` or `deny`.
+
+### General
+
+| Command | What |
+|---|---|
+| `/perms help [page]` | the command list |
+| `/perms info` | version, data folder, counts, verbose state |
+| `/perms search <permission>` | users that hold this exact node |
+| `/perms check <user> <permission> [context]` | explains how a check is decided |
+| `/perms verbose on [user]`, `off`, `paste` | records live permission checks (all or one user) and shows them |
+| `/perms reload` | reads groups and tracks from storage again |
+| `/perms export [file]` | writes all data to `exports/<file>.json` |
+| `/perms import <file>` | replaces all data with `exports/<file>.json` |
+| `/perms backup` | writes `backups/backup-<unix seconds>.json` now |
+| `/perms editor [builtin\|luckperms]` | a one-time link to the web editor (`builtin`, the default) or the LuckPerms editor (see below) |
+
+### Groups
+
+| Command | What |
+|---|---|
+| `/perms creategroup <name>` | creates a group |
+| `/perms deletegroup <name>` | deletes a group and its references (not the default group) |
+| `/perms listgroups` | lists the groups with their weights |
+| `/perms group <name> info` | parents, display name, weight, member count |
+| `/perms group <name> listmembers` | users whose primary group or parent is this group |
+| `/perms group <name> clear` | removes all entries of the group |
+| `/perms group <name> setweight <weight>` | sets the weight (`0` removes it) |
+| `/perms group <name> setdisplayname <name>` | sets the display name (`none` or `clear` removes it) |
+| `/perms group <name> rename <new>` | renames the group and updates every reference |
+| `/perms group <name> clone <new>` | copies the group with its entries |
+| `/perms group <name> permission ...` | see [Permission entries](#permission-entries) |
+| `/perms group <name> parent ...` | see [Parents](#parents) |
+| `/perms group <name> meta ...`, `prefix ...`, `suffix ...` | see [Meta, prefixes and suffixes](#meta-prefixes-and-suffixes) |
+
+### Users
+
+| Command | What |
+|---|---|
+| `/perms user <name> info` | primary group, groups, prefix, suffix, online state |
+| `/perms user <name> clear` | removes all entries and resets the primary group |
+| `/perms user <name> showtracks` | the tracks and the position of the user on each |
+| `/perms user <name> primarygroup set <group>` | sets the primary group |
+| `/perms user <name> promote <track>` | moves the user one step up the track |
+| `/perms user <name> demote <track>` | moves the user one step down the track (out of the track at the first group) |
+| `/perms user <name> permission ...` | see [Permission entries](#permission-entries) |
+| `/perms user <name> parent ...` (or `group ...`) | see [Parents](#parents) |
+| `/perms user <name> meta ...`, `prefix ...`, `suffix ...` | see [Meta, prefixes and suffixes](#meta-prefixes-and-suffixes) |
+
+### Tracks
+
+| Command | What |
+|---|---|
+| `/perms createtrack <name>` | creates an empty track |
+| `/perms deletetrack <name>` | deletes a track |
+| `/perms listtracks` | lists the tracks with their groups |
+| `/perms track <name> info` | the groups of the track in order |
+| `/perms track <name> append <group>` | adds a group at the end |
+| `/perms track <name> insert <group> <position>` | inserts a group at a position (counts from 1) |
+| `/perms track <name> remove <group>` | removes a group from the track |
+
+### Permission entries
+
+These work the same for `user <name>` and `group <name>`.
+
+| Command | What |
+|---|---|
+| `permission set <node> [true\|false] [context]` | sets a node (default `true`) |
+| `permission unset <node> [context]` | removes a node |
+| `permission settemp <node> <true\|false> <duration> [mode] [context]` | sets a node that expires |
+| `permission unsettemp <node> [context]` | removes only the temporary entry |
+| `permission check <node> [context]` | explains the check for this holder |
+| `permission info` | lists the entries of the holder |
+
+### Parents
+
+`group` is an alias of `parent` for users.
+
+| Command | What |
+|---|---|
+| `parent add <group> [context]` | adds a parent |
+| `parent set <group> [context]` | makes it the only parent in that context (for users it is also the primary group) |
+| `parent remove <group> [context]` | removes a parent |
+| `parent addtemp <group> <duration> [mode] [context]` | adds a parent that expires |
+| `parent removetemp <group> [context]` | removes only a temporary parent |
+| `parent info` | lists the parents |
+
+### Meta, prefixes and suffixes
+
+| Command | What |
+|---|---|
+| `meta set <key> <value> [context]` | sets a meta value (one word, no dots in the key) |
+| `meta unset <key> [context]` | removes a meta value |
+| `meta settemp <key> <value> <duration> [mode] [context]` | sets a meta value that expires |
+| `meta info` | lists the meta values, prefixes and suffixes |
+| `prefix add <weight> <text>` | adds a prefix (the text may contain spaces and `&` colour codes) |
+| `prefix set <weight> <text>` | replaces the prefix with this weight |
+| `prefix remove <weight> [text]` | removes the prefix with this weight (and text, when given) |
+| `suffix add\|set\|remove ...` | the same for suffixes |
+
+## Permission nodes
+
+Every command needs `soulshale-perms.command` and the node of its subcommand. The root node
+`soulshale-perms.*` grants everything, and `soulshale-perms.user.*` every user command. All nodes
+default to operators only.
+
+| Node | Command |
+|---|---|
+| `soulshale-perms.command` | any `/perms` command (required for all of them; `help` needs only this) |
+| `soulshale-perms.user.info`, `user.clear`, `user.showtracks`, `user.promote`, `user.demote` | the user commands of the same name |
+| `soulshale-perms.user.primarygroup.set` | `user <name> primarygroup set` |
+| `soulshale-perms.user.permission.{set,unset,settemp,unsettemp,check,info}` | permission entries of a user |
+| `soulshale-perms.user.parent.{add,set,remove,addtemp,removetemp,info}` | parents of a user (also `group` alias) |
+| `soulshale-perms.user.meta.{set,unset,settemp,info}` | meta of a user |
+| `soulshale-perms.user.prefix.{add,set,remove}`, `user.suffix.{add,set,remove}` | prefixes and suffixes of a user |
+| `soulshale-perms.group.create`, `group.delete`, `group.list` | `creategroup`, `deletegroup`, `listgroups` |
+| `soulshale-perms.group.info`, `group.listmembers`, `group.clear` | group info, members, clear |
+| `soulshale-perms.group.setweight`, `group.setdisplayname`, `group.rename`, `group.clone` | weight, display name, rename, clone |
+| `soulshale-perms.group.permission.*`, `group.parent.*`, `group.meta.*`, `group.prefix.*`, `group.suffix.*` | the same entries as for users |
+| `soulshale-perms.track.create`, `track.delete`, `track.list` | `createtrack`, `deletetrack`, `listtracks` |
+| `soulshale-perms.track.info`, `track.append`, `track.insert`, `track.remove` | the track subcommands |
+| `soulshale-perms.search`, `soulshale-perms.check` | `search`, `check` |
+| `soulshale-perms.verbose` | `verbose` |
+| `soulshale-perms.info`, `soulshale-perms.reload` | `info`, `reload` |
+| `soulshale-perms.export`, `soulshale-perms.import`, `soulshale-perms.backup` | export, import, backup |
+| `soulshale-perms.editor` | `editor` |
+
+## Configuration
+
+`plugins/soulshale-perms/config.toml`, written with these defaults on the first start:
+
+```toml
+[general]
+# The name of this server as a permission context (`server=<name>` on a node).
+server = "global"
+# The group every player is in without being a member.
+default_group = "default"
+# Seconds between sweeps that remove expired temporary nodes (1 to 3600).
+expiry_check_seconds = 10
+# Keep this many backups written by `/perms backup` (0 keeps all).
+backups = 10
+
+[provider]
+# Answer permission checks for every plugin and command of the server. When false the plugin
+# only manages data and offers the API.
+enabled = true
+
+[chat]
+# Show prefixes and suffixes in the chat line.
+enabled = true
+
+[web]
+# The web editor. It listens on the bind address only; keep it on 127.0.0.1 unless you
+# put a reverse proxy with TLS in front of it.
+enabled = true
+bind = "127.0.0.1"
+port = 8765
+# Minutes a login stays valid without activity.
+session_minutes = 60
+```
+
+`config.toml` is read when the server starts. `/perms reload` rereads groups and tracks from
+disk; it does not reread the config.
+
+`general.server` is the context name used for `server=` nodes. It is lower-cased. `general.backups`
+limits how many backups `/perms backup` and the web editor keep; no backup is made automatically.
+
+### LuckPerms editor bridge
+
+Added with the LuckPerms editor bridge. The `[editor]` section chooses the editor that
+`/perms editor` opens, with the keys `default`, `luckperms`, `luckperms_editor_url` and
+`luckperms_bytebin_url`. See [The LuckPerms editor](#the-luckperms-editor).
+
+## Web editor
+
+`/perms editor` (console or a player with `soulshale-perms.editor`) prints a one-time login link to
+the built-in editor:
+
+```
+http://127.0.0.1:8765/login?token=<token>
+```
+
+Open the link exactly as it is printed, on the machine where the server runs or through a tunnel
+that keeps the same host and port. The token is valid for 5 minutes and can be used once. The
+browser then has a session cookie that lasts `session_minutes` without activity. The page edits
+groups, tracks, users, nodes, meta, prefixes and temporary entries, and runs the same JSON API
+that scripts can use (`docs/WEB-API.md`).
+
+Security model:
+
+- The server binds to `web.bind` (default `127.0.0.1`) and to no other address.
+- The login token is random (32 bytes), stored only as a SHA-256 hash, and used once.
+- The session cookie is `HttpOnly`, `SameSite=Strict` and `Path=/`. Sessions end after inactivity
+  and when the plugin restarts.
+- Every request must carry the `Host` header of the bind address and port. Requests that change
+  data must carry the header `X-Perms: 1`, and an `Origin`, if sent, must be the server's own.
+  This blocks cross-site requests from other web pages.
+- Bodies are limited to 1 MiB, headers to 16 KiB, and a request must arrive within 10 seconds.
+- No CORS headers are sent. Responses are `Cache-Control: no-store`, and the page's
+  `Content-Security-Policy` allows only its own inline script and style.
+
+Firewall: do not open the port. Keep `bind = "127.0.0.1"`. If the editor must be reached from
+other machines, put a reverse proxy with TLS in front of it on the server and keep the plugin on
+loopback. The `Host` check compares against the bind address, so the proxy must pass that host
+through; this setup has not been tested with this plugin.
+
+## The LuckPerms editor
+
+Added with the LuckPerms editor bridge. `/perms editor [builtin|luckperms]` picks the editor:
+
+- `builtin` opens the web editor of this plugin. All data stays on the server.
+- `luckperms` opens the public LuckPerms web editor. For this, the plugin uploads the groups,
+  tracks and the data of the online users to the public LuckPerms editor services, by default the
+  host `usercontent.luckperms.net`. Data uploaded this way leaves the server. Do not use this
+  option if the data must stay on your server.
+
+Edits made in the LuckPerms editor are brought back with `/perms applyedits <code> [--force]`,
+using the code the editor gives. `--force` applies the edits even when the server data changed
+in the meantime.
+
+The `[editor]` keys in `config.toml` set the default editor, the LuckPerms editor address and the
+upload (bytebin) address. The defaults are in `config.toml`.
+
+## Data layout
+
+All files are under `plugins/soulshale-perms/`:
+
+| Path | Content |
+|---|---|
+| `config.toml` | settings |
+| `format.json` | `{"format": 1}`; a different number stops the plugin from loading the data |
+| `groups/<name>.json` | one file per group |
+| `tracks/<name>.json` | one file per track |
+| `users/<uuid>.json` | one file per player that has joined, UUID as 32 lower-case hex digits |
+| `exports/<file>.json` | written by `/perms export` and read by `/perms import` |
+| `backups/backup-<unix seconds>.json` | written by `/perms backup` and by the web editor's backup call |
+
+Writes go to a `.tmp` file that is synced and renamed over the target, so a crash leaves the old
+file in place. A file that fails to parse, or whose content does not match its name, is renamed
+to `<name>.corrupt-<unix seconds>.json`, reported in the log and skipped. It is never overwritten.
+Export and import validate the whole bundle first (format, names, duplicates, existing parent
+groups); an invalid import changes nothing. A valid import replaces all data.
+
+Web editor sessions and login tokens are held in memory only.
+
+## How it works
+
+- One service owns all data. It changes one holder on a copy, saves the copy, and only then
+  commits it in memory. A failed save changes nothing.
+- The permission provider answers each check from a per-player set that is built when the player
+  joins and rebuilt whenever something that affects the player changes. A check does no file I/O.
+- Temporary entries carry an absolute expiry time. A sweep every `expiry_check_seconds` removes
+  expired entries and rebuilds the affected players. Until the next sweep an expired entry can
+  still apply.
+- Chat and the placeholders read the same per-player data as the permission provider.
+
+Modes for temporary entries, when the same key and context already exist:
+
+- `replace` (default): the new entry replaces the old one only when its expiry is later.
+- `accumulate`: the new duration is added to the remaining time of the old entry.
+- `deny`: the change is refused when a temporary entry exists. A permanent entry is replaced only
+  by `replace` or `accumulate`.
+
+Tracks: `promote` removes the user's group of this track, adds the next group, and makes it the
+primary group. A user on no group of the track starts at the first group. At the end of the track
+the user stays where they are and the command says so. `demote` goes the other way; from the
+first group the user leaves the track and the primary group becomes the default group.
+
+Wildcards: `soulshale-perms.user.*` matches `soulshale-perms.user.info` and every deeper node.
+An exact node beats a wildcard, and a more specific wildcard beats `*`.
+
+### For other plugins
+
+Groups provider (Soulshale SDK `GroupsProvider`, service `soulshale.services` 1.0): the primary
+group and the groups of a player (primary first), all group names, and the prefix, suffix and meta
+of a player or a group.
+
+Placeholders, namespace `perms` (the form is `%perms_<name>%`):
+
+| Placeholder | Value |
+|---|---|
+| `%perms_prefix%`, `%perms_suffix%` | the prefix or suffix of the player, empty when none |
+| `%perms_group%`, `%perms_primary_group%` | the primary group |
+| `%perms_groups%` | all groups of the player, comma separated |
+| `%perms_meta_<key>%` | a meta value, empty when none |
+| `%perms_has_<node>%` | `true` or `false` for the permission check of the player |
+
+## Limitations
+
+- **Console and command blocks bypass the provider.** Commands from the console, RCON, command
+  blocks, entity selectors such as `@a`, admin packets (for example the game mode of F3) and the
+  operator status shown to clients are decided by operator level and `ops.json`. The provider
+  does cover every command a player runs, and it overrides the operator level in both directions:
+  an operator can be denied a node, and a non-operator can be allowed one.
+- **One provider per server.** The host accepts one permission provider. If another plugin
+  already holds it, this plugin cannot register its provider and its load fails with an error.
+  This has not been tested on a server.
+- **The host does no wildcard expansion.** This plugin does it itself, for `*` and `a.b.*`.
+- **World and game mode contexts are not applied.** `world=` and `gamemode=` are stored, shown
+  in listings and accepted by every command, but a player's context only contains the server
+  name. Nodes with a world or game mode context do not apply yet. Only `server=` is applied.
+- **Name tags and tab list do not show prefixes.** The host's own name tags and tab list ignore
+  the groups provider. Prefixes and suffixes show only in the chat line, when `chat.enabled` is
+  true. Other plugins can read them through the groups provider and the placeholders.
+- **Expired entries can apply until the next sweep.** The default sweep runs every 10 seconds.
+- **Backups are manual.** Nothing is backed up automatically. `general.backups` limits how many
+  backups are kept, and the limit is applied after each manual backup.
+- **Not built:** SQL storage, the audit log, a permission tree view, bulk editing, a migration
+  command, network sync between servers, and automatic operator grants.
+
+## How it differs from LuckPerms
+
+- Same ideas, different commands. Commands are `/perms` (alias `/sperms`) with their own
+  syntax, not LuckPerms' `/lp`.
+- Storage is JSON files per group, track and user. There is no database, so there is no shared
+  storage between servers.
+- Contexts: only `server=` applies today. LuckPerms applies world and game mode contexts too.
+- The web editor is this plugin's own page. The LuckPerms editor can be used through the bridge,
+  with the data upload described above.
+- Name tags and the tab list are not changed by this plugin.
+
+## Build
+
+Rust `1.99.0` is pinned by `rust-toolchain.toml`. The build fetches the Soulshale SDK from its
+git tag, so git access is needed.
+
+```sh
+cargo build --release     # target/release/soulshale_perms.dll, or libsoulshale_perms.so / .dylib
+cargo test --locked --release
+cargo clippy --locked --release -- -D warnings
+cargo fmt --check
+```
+
+Copy `plugin.toml` and the library into `plugins/soulshale-perms/` of a test server, or pack them
+as the release workflow does.
+
+## Release
+
+1. Set the same `version` in `plugin.toml` and `Cargo.toml`, and add the release to `CHANGELOG.md`.
+2. Push a tag `v<version>`. The tag must match the version in `plugin.toml`.
+
+The release workflow (`.github/workflows/release.yml`) checks the tag, runs `cargo fmt --check`,
+clippy and the tests, builds the library for Linux (x86_64 and aarch64, against glibc 2.28), Windows
+(x86_64) and macOS (aarch64 and x86_64), and packs `soulshale-perms-<version>.soul` with
+`plugin.toml`, `README.md`, `CHANGELOG.md`, `LICENSE` and the `native/<target>/` libraries. It
+publishes the package with `SHA256SUMS` on the tag. Starting the workflow by hand is a dry run that
+only uploads the package as an artifact.
+
+## License
+
+Apache-2.0, see `LICENSE`.
+
+This is an independent project. It is not affiliated with or endorsed by the LuckPerms project.
+LuckPerms (MIT licensed) is referred to only for its feature set and for the protocol of its web
+editor. No code or text is copied from it.
