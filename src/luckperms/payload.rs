@@ -228,8 +228,9 @@ fn seconds_to_ms(seconds: i64) -> Option<i64> {
     seconds.checked_mul(1000)
 }
 
-/// Reads a context object. A key we do not have, or several values for one key, is an error
-/// text: such a node must not be applied without its context.
+/// Reads a context object. A key we do not have, an empty value, an ambiguous key (the same
+/// key twice in different case) or several values for one key is an error text: such a node
+/// must not be applied without its context. A list with exactly one text counts as that text.
 fn parse_context(value: Option<&Value>) -> Result<ContextSet, String> {
     let Some(value) = value else {
         return Ok(ContextSet::global());
@@ -239,15 +240,26 @@ fn parse_context(value: Option<&Value>) -> Result<ContextSet, String> {
     };
     let mut set = ContextSet::global();
     for (key, entry) in map {
-        let Some(text) = entry.as_str() else {
+        let text = match entry {
+            Value::String(text) => Some(text.as_str()),
+            Value::Array(list) if list.len() == 1 => list[0].as_str(),
+            _ => None,
+        };
+        let Some(text) = text else {
             return Err(format!("context {key} has several values or is not text"));
         };
+        if text.is_empty() {
+            return Err(format!("context {key} has an empty value"));
+        }
         let slot = match key.to_ascii_lowercase().as_str() {
             "server" => &mut set.server,
             "world" => &mut set.world,
             "gamemode" => &mut set.gamemode,
-            other => return Err(format!("unsupported context key {other}")),
+            other => return Err(format!("unsupported context key {other:?}")),
         };
+        if slot.is_some() {
+            return Err(format!("context key {key} is given twice"));
+        }
         *slot = Some(text.to_owned());
     }
     Ok(set)
@@ -320,10 +332,7 @@ fn parse_change(entry: &Value, out: &mut Response) {
                     .push(format!("track {id}: no group list, skipped"));
                 return;
             };
-            let groups = groups
-                .iter()
-                .filter_map(|g| g.as_str().map(str::to_owned))
-                .collect();
+            let groups = texts(groups, &format!("track {id}"), &mut out.warnings);
             out.changes.push(Change::Track {
                 id: id.to_owned(),
                 groups,
@@ -335,15 +344,29 @@ fn parse_change(entry: &Value, out: &mut Response) {
     }
 }
 
-fn strings(value: Option<&Value>) -> Vec<String> {
-    value
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default()
+/// The texts of a list. Entries that are not text, and a value that is not a list, are
+/// reported in `warnings` under `what`.
+fn strings(value: Option<&Value>, what: &str, warnings: &mut Vec<String>) -> Vec<String> {
+    let Some(value) = value else {
+        return Vec::new();
+    };
+    let Some(list) = value.as_array() else {
+        warnings.push(format!("{what}: not a list, ignored"));
+        return Vec::new();
+    };
+    texts(list, what, warnings)
+}
+
+/// The texts of a list; other entries are reported in `warnings`.
+fn texts(list: &[Value], what: &str, warnings: &mut Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for entry in list {
+        match entry.as_str() {
+            Some(text) => out.push(text.to_owned()),
+            None => warnings.push(format!("{what}: an entry that is not text was ignored")),
+        }
+    }
+    out
 }
 
 /// Converts the saved document. Fails when it is not an object or has no `sessionId`.
@@ -360,15 +383,27 @@ pub fn parse_response(doc: &Value) -> Result<Response, LpError> {
         .ok_or_else(|| LpError::BadResponse("the document has no sessionId".to_owned()))?;
     let mut out = Response {
         session_id: session_id.to_owned(),
-        user_deletions: strings(map.get("userDeletions")),
-        group_deletions: strings(map.get("groupDeletions")),
-        track_deletions: strings(map.get("trackDeletions")),
         ..Response::default()
     };
-    if let Some(changes) = map.get("changes").and_then(Value::as_array) {
-        for entry in changes {
-            parse_change(entry, &mut out);
+    out.user_deletions = strings(map.get("userDeletions"), "userDeletions", &mut out.warnings);
+    out.group_deletions = strings(
+        map.get("groupDeletions"),
+        "groupDeletions",
+        &mut out.warnings,
+    );
+    out.track_deletions = strings(
+        map.get("trackDeletions"),
+        "trackDeletions",
+        &mut out.warnings,
+    );
+    match map.get("changes") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(changes)) => {
+            for entry in changes {
+                parse_change(entry, &mut out);
+            }
         }
+        Some(_) => out.warnings.push("changes: not a list, ignored".to_owned()),
     }
     Ok(out)
 }

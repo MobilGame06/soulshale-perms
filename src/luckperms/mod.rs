@@ -14,6 +14,8 @@
 //! Nothing here runs a socket, signs anything or hosts anything.
 
 pub mod apply;
+#[cfg(test)]
+mod edge_tests;
 pub mod http;
 pub mod known;
 pub mod payload;
@@ -24,7 +26,7 @@ use std::sync::Mutex;
 use serde_json::Value;
 
 use self::apply::Report;
-use self::http::{Bytebin, MAX_DOWNLOAD, valid_code, with_slash};
+use self::http::{Bytebin, MAX_DOWNLOAD, check_url, valid_code, with_slash};
 use self::payload::{UploadData, Uploader};
 use crate::service::PermsService;
 
@@ -32,6 +34,11 @@ use crate::service::PermsService;
 pub const SESSION_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 /// How many uploads are remembered.
 pub const MAX_SESSIONS: usize = 20;
+
+/// The most bytes a downloaded document may have after decompression (zip bomb guard).
+pub const MAX_DECOMPRESSED: usize = 8 * 1024 * 1024;
+/// The most bytes (gzipped) an upload may have.
+pub const MAX_UPLOAD: usize = 8 * 1024 * 1024;
 
 /// What can go wrong talking to the hosted editor.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,7 +67,7 @@ impl fmt::Display for LpError {
             Self::BadCode(code) => write!(f, "{code:?} is not a valid code"),
             Self::UnknownSession => write!(f, "this session was not created by this server run"),
             Self::SessionDone => write!(f, "this session was applied already"),
-            Self::TooLarge => write!(f, "the document is larger than {MAX_DOWNLOAD} bytes"),
+            Self::TooLarge => write!(f, "the document is too large"),
             Self::Encoding(why) => write!(f, "compression failed: {why}"),
         }
     }
@@ -90,7 +97,7 @@ impl Sessions {
     /// Remembers an upload; the oldest one goes when there are too many.
     pub fn register(&self, code: &str, now_ms: i64) {
         let mut entries = self.lock();
-        entries.retain(|e| now_ms.saturating_sub(e.created_ms) < SESSION_TTL_MS);
+        entries.retain(|e| e.code != code && now_ms.saturating_sub(e.created_ms) < SESSION_TTL_MS);
         while entries.len() >= MAX_SESSIONS {
             entries.remove(0);
         }
@@ -173,6 +180,17 @@ pub fn collect(service: &PermsService, extra_permissions: Vec<String>) -> Upload
     }
 }
 
+/// The link of the hosted editor for an upload key. Fails unless the editor URL passes
+/// [`check_url`] and the key is a bytebin key, so the result is always safe to show as a
+/// clickable link.
+pub fn editor_link(editor_url: &str, code: &str) -> Result<String, LpError> {
+    check_url(editor_url)?;
+    if !valid_code(code) {
+        return Err(LpError::BadCode(code.to_owned()));
+    }
+    Ok(format!("{}{code}", with_slash(editor_url)))
+}
+
 /// Uploads the data, remembers the session and returns the editor link.
 pub fn upload(
     bytebin: &dyn Bytebin,
@@ -182,20 +200,40 @@ pub fn upload(
     uploader: &Uploader,
     now_ms: i64,
 ) -> Result<Uploaded, LpError> {
-    let doc = payload::build_upload(data, uploader, now_ms, env!("CARGO_PKG_VERSION"));
-    let bytes = serde_json::to_vec(&doc).map_err(|e| LpError::Encoding(e.to_string()))?;
-    let code = bytebin.upload(&payload::gzip(&bytes)?)?;
-    if !valid_code(&code) {
-        return Err(LpError::BadCode(code));
-    }
-    sessions.register(&code, now_ms);
-    Ok(Uploaded {
-        url: format!("{}{code}", with_slash(editor_url)),
-        code,
-    })
+    upload_limited(
+        bytebin, sessions, editor_url, data, uploader, now_ms, MAX_UPLOAD,
+    )
 }
 
-/// Downloads a saved document and reads it as JSON.
+/// [`upload`] with the size limit of the gzipped body as a parameter.
+fn upload_limited(
+    bytebin: &dyn Bytebin,
+    sessions: &Sessions,
+    editor_url: &str,
+    data: &UploadData,
+    uploader: &Uploader,
+    now_ms: i64,
+    limit: usize,
+) -> Result<Uploaded, LpError> {
+    // Checked first, so a bad setting does not leave an upload nobody can open.
+    editor_link(editor_url, "x")?;
+    let doc = payload::build_upload(data, uploader, now_ms, env!("CARGO_PKG_VERSION"));
+    let bytes = serde_json::to_vec(&doc).map_err(|e| LpError::Encoding(e.to_string()))?;
+    let packed = payload::gzip(&bytes)?;
+    if packed.len() > limit {
+        return Err(LpError::Http(format!(
+            "the data is too large to upload ({} bytes, at most {limit})",
+            packed.len()
+        )));
+    }
+    let code = bytebin.upload(&packed)?;
+    let url = editor_link(editor_url, &code)?;
+    sessions.register(&code, now_ms);
+    Ok(Uploaded { url, code })
+}
+
+/// Downloads a saved document and reads it as JSON. A gzipped body is inflated to at most
+/// [`MAX_DECOMPRESSED`] bytes; a leading byte order mark is ignored.
 pub fn fetch_saved(bytebin: &dyn Bytebin, code: &str) -> Result<Value, LpError> {
     if !valid_code(code) {
         return Err(LpError::BadCode(code.to_owned()));
@@ -205,9 +243,10 @@ pub fn fetch_saved(bytebin: &dyn Bytebin, code: &str) -> Result<Value, LpError> 
         return Err(LpError::TooLarge);
     }
     if bytes.starts_with(&[0x1f, 0x8b]) {
-        bytes = payload::gunzip(&bytes, MAX_DOWNLOAD)?;
+        bytes = payload::gunzip(&bytes, MAX_DECOMPRESSED)?;
     }
-    serde_json::from_slice(&bytes).map_err(|e| LpError::BadResponse(e.to_string()))
+    let json = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    serde_json::from_slice(json).map_err(|e| LpError::BadResponse(e.to_string()))
 }
 
 /// Checks the session of a saved document and applies it.

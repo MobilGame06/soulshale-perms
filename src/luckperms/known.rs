@@ -148,13 +148,20 @@ pub fn soulshale_nodes() -> Vec<String> {
     SOULSHALE_NODES.iter().map(|n| (*n).to_owned()).collect()
 }
 
-/// Whether a string can be shown as a permission node: not empty, no whitespace and no `:`
-/// (that would be a namespaced command name, not a node).
+/// The longest node the service accepts.
+const MAX_NODE_LEN: usize = 256;
+
+/// Whether a string can be shown as a permission node: not empty, not longer than the service
+/// accepts, no whitespace, no control characters and no `:` (that would be a namespaced command
+/// name, not a node).
 fn is_node(candidate: &str) -> bool {
-    !candidate.is_empty() && !candidate.contains(char::is_whitespace) && !candidate.contains(':')
+    !candidate.is_empty()
+        && candidate.len() <= MAX_NODE_LEN
+        && !candidate.contains(|c: char| c.is_whitespace() || c.is_control() || c == ':')
 }
 
-/// Joins lists of nodes into one list: usable nodes only, sorted, without duplicates.
+/// Joins lists of nodes into one list: usable nodes only, in lower case (as the service stores
+/// them), sorted, without duplicates.
 pub fn merge<I>(lists: I) -> Vec<String>
 where
     I: IntoIterator<Item = Vec<String>>,
@@ -162,7 +169,7 @@ where
     let mut all: Vec<String> = lists
         .into_iter()
         .flatten()
-        .map(|n| n.trim().to_owned())
+        .map(|n| n.trim().to_ascii_lowercase())
         .filter(|n| is_node(n))
         .collect();
     all.sort();
@@ -181,10 +188,19 @@ pub fn server_command_nodes() -> soulshale_plugin::Result<Vec<String>> {
 /// Every node of the server for the autocomplete: the static lists and the commands of the
 /// command tree (logged and skipped when the host cannot tell). Run on the global owner.
 pub fn gather() -> Vec<String> {
-    let dynamic = server_command_nodes().unwrap_or_else(|error| {
-        soulshale_plugin::warn!("could not list the server's commands: {error}");
-        Vec::new()
-    });
+    // A panic inside the host call must not stop the upload: the static list is enough.
+    let asked = std::panic::catch_unwind(server_command_nodes);
+    let dynamic = match asked {
+        Ok(Ok(nodes)) => nodes,
+        Ok(Err(error)) => {
+            soulshale_plugin::warn!("could not list the server's commands: {error}");
+            Vec::new()
+        }
+        Err(_) => {
+            soulshale_plugin::warn!("listing the server's commands failed, using the static list");
+            Vec::new()
+        }
+    };
     merge([vanilla_nodes(), soulshale_nodes(), dynamic])
 }
 

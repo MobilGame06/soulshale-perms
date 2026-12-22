@@ -32,6 +32,28 @@ pub fn valid_code(code: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// Checks that a base URL (bytebin or editor) is safe to use and to show in a chat link: it
+/// must be `https://`, have a host, and consist of URL-safe ASCII only. Credentials (`@`),
+/// query strings and fragments (`?`, `#`), quotes, brackets, backslashes, spaces, control
+/// characters and non-ASCII text are refused, so the URL can neither leak a password nor break
+/// the markup of a clickable chat link.
+pub fn check_url(url: &str) -> Result<(), LpError> {
+    let refuse = |why: &str| Err(LpError::Http(format!("the URL is not usable: {why}")));
+    let Some(rest) = url.strip_prefix("https://") else {
+        return refuse("only https:// is allowed");
+    };
+    if !rest.bytes().all(|b| {
+        b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b':' | b'/' | b'%')
+    }) {
+        return refuse("it has characters that are not allowed (credentials, query, spaces, ...)");
+    }
+    let host = rest.split('/').next().unwrap_or("");
+    if host.is_empty() || host.starts_with(['.', ':']) {
+        return refuse("the host is missing");
+    }
+    Ok(())
+}
+
 /// The key in a `Location` header: the last path segment, whether the server sent a full URL
 /// or only the key.
 pub fn code_from_location(location: &str) -> Option<String> {
@@ -48,15 +70,28 @@ pub fn with_slash(url: &str) -> String {
     }
 }
 
-/// The host part of a URL, for messages.
+/// The host part of a URL, for messages. Credentials, the port-less path and any query are
+/// never part of the result.
 pub fn host_of(url: &str) -> String {
-    url.split("://")
-        .last()
-        .unwrap_or(url)
-        .split('/')
-        .next()
-        .unwrap_or(url)
-        .to_owned()
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    authority.rsplit('@').next().unwrap_or(authority).to_owned()
+}
+
+/// The text for a failed request, with a hint for the status codes a host really answers.
+fn describe(error: &ureq::Error) -> LpError {
+    let text = match error {
+        ureq::Error::StatusCode(code) => match *code {
+            404 => "HTTP 404: no such document (wrong or expired code)".to_owned(),
+            413 => "HTTP 413: the document is too large for the server".to_owned(),
+            429 => "HTTP 429: too many requests, try again later".to_owned(),
+            500..=599 => format!("HTTP {code}: the server has a problem, try again later"),
+            other => format!("HTTP {other}"),
+        },
+        ureq::Error::Timeout(_) => "the request timed out".to_owned(),
+        other => other.to_string(),
+    };
+    LpError::Http(text)
 }
 
 /// A bytebin server reached with `ureq` over rustls (ring provider, bundled web roots).
@@ -66,11 +101,19 @@ pub struct UreqBytebin {
 }
 
 impl UreqBytebin {
-    /// A client for a base URL; only `https://` is accepted.
+    /// A client for a base URL; only `https://` is accepted (see [`check_url`]).
     pub fn new(base: &str) -> Result<Self, LpError> {
-        if !base.starts_with("https://") {
-            return Err(LpError::Http(format!("{base} is not an https:// URL")));
-        }
+        check_url(base)?;
+        Ok(Self::build(base, TIMEOUT))
+    }
+
+    /// A client for a plain `http://` test server on this machine. Tests only.
+    #[cfg(test)]
+    pub(super) fn for_tests(base: &str, timeout: Duration) -> Self {
+        Self::build(base, timeout)
+    }
+
+    fn build(base: &str, timeout: Duration) -> Self {
         // The `ring` provider is used on purpose: `aws-lc` needs cmake and nasm to cross-compile.
         // Its deprecation only concerns post-quantum key exchange, which the hosts do not need.
         #[allow(deprecated)]
@@ -78,17 +121,18 @@ impl UreqBytebin {
         let tls = ureq::tls::TlsConfig::builder()
             .unversioned_rustls_crypto_provider(Arc::new(provider))
             .build();
+        // Redirects are never followed: they could lead to another host.
         let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(TIMEOUT))
+            .timeout_global(Some(timeout))
             .user_agent(USER_AGENT)
             .tls_config(tls)
             .max_redirects(0)
             .build()
             .into();
-        Ok(Self {
+        Self {
             base: with_slash(base),
             agent,
-        })
+        }
     }
 }
 
@@ -100,7 +144,13 @@ impl Bytebin for UreqBytebin {
             .header("Content-Type", "application/json; charset=utf-8")
             .header("Content-Encoding", "gzip")
             .send(gzipped_json)
-            .map_err(|e| LpError::Http(e.to_string()))?;
+            .map_err(|e| describe(&e))?;
+        if !response.status().is_success() {
+            return Err(LpError::Http(format!(
+                "HTTP {}",
+                response.status().as_u16()
+            )));
+        }
         let location = response
             .headers()
             .get("location")
@@ -118,13 +168,19 @@ impl Bytebin for UreqBytebin {
             .agent
             .get(format!("{}{code}", self.base))
             .call()
-            .map_err(|e| LpError::Http(e.to_string()))?;
+            .map_err(|e| describe(&e))?;
+        if !response.status().is_success() {
+            return Err(LpError::Http(format!(
+                "HTTP {}",
+                response.status().as_u16()
+            )));
+        }
         let body = response
             .body_mut()
             .with_config()
             .limit(MAX_DOWNLOAD as u64)
             .read_to_vec()
-            .map_err(|e| LpError::Http(e.to_string()))?;
+            .map_err(|e| describe(&e))?;
         Ok(body)
     }
 }
