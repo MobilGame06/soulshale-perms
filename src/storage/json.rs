@@ -9,16 +9,28 @@
 //! * a file that fails to parse (or whose content does not match its file name) is renamed to
 //!   `<file>.corrupt-<unix seconds>` and skipped, with the problem reported by
 //!   [`JsonStorage::take_warnings`]; such a file is never overwritten or deleted;
-//! * names are validated (`[a-z0-9_-]`, 1 to 64 characters) before they touch the file system,
-//!   so a name can never escape the root;
+//! * names are validated (`[a-z0-9_-]`, 1 to 64 characters, not a Windows device name such as
+//!   `con` or `com1`) before they touch the file system, so a name can never escape the root
+//!   or open a device;
+//! * file names must be canonical: an upper-case `A.json` or an upper-case hex user file does
+//!   not match its content and is set aside like a corrupt file (on case-insensitive file
+//!   systems it is the same file as the lower-case one);
+//! * a UTF-8 byte order mark at the start of a file (Windows editors add one) is ignored; files
+//!   larger than [`MAX_FILE_BYTES`] are never read into memory;
 //! * `export` reads everything; `import` validates the whole bundle (format, names, no
-//!   duplicates, parent groups and track groups exist), writes all new files and only then
-//!   removes the files that are not part of the bundle. An invalid bundle changes nothing.
+//!   duplicates, parent groups and track groups exist). It then stages every file under a
+//!   temporary name, and only when all of them are written does it swap them in and set the
+//!   files that are not part of the bundle aside. Any failure undoes the swap, so the old data
+//!   stays complete. A user whose primary group does not exist is accepted (a group can be
+//!   deleted while users still name it; a backup of such a state must stay restorable).
+//! * leftover `*.tmp` and `*.bak` files of a crash are never read and are deleted by `open`
+//!   once they are older than a minute.
 
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -32,10 +44,28 @@ use crate::model::{Group, NodeKind, Track, User};
 /// The data format version this build reads and writes.
 const FORMAT: u32 = 1;
 const MAX_NAME_LEN: usize = 64;
+/// The largest file (data file or bundle) that is read into memory: 64 MiB.
+pub const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+/// Age after which a leftover temporary file counts as abandoned.
+const STALE_TMP_SECS: u64 = 60;
 
-/// Whether `name` is a valid group or track name: `[a-z0-9_-]{1,64}`.
+/// Names Windows reserves for devices, with or without an extension.
+fn is_reserved_device_name(name: &str) -> bool {
+    if matches!(name, "con" | "prn" | "aux" | "nul") {
+        return true;
+    }
+    let bytes = name.as_bytes();
+    bytes.len() == 4
+        && (name.starts_with("com") || name.starts_with("lpt"))
+        && bytes[3].is_ascii_digit()
+}
+
+/// Whether `name` is a valid group or track name: `[a-z0-9_-]{1,64}` and not a name Windows
+/// reserves for devices (`con`, `prn`, `aux`, `nul`, `com0`-`com9`, `lpt0`-`lpt9`), because a
+/// file called `con.json` would open the console instead of a file.
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
+        && !is_reserved_device_name(name)
         && name.len() <= MAX_NAME_LEN
         && name
             .bytes()
@@ -120,27 +150,79 @@ fn uuid_file_stem(uuid: u128) -> String {
     format!("{uuid:032x}")
 }
 
-/// Writes `bytes` to `<path>.tmp` in the same directory, syncs it and renames it over `path`.
-pub fn atomic_write(path: &Path, bytes: &[u8]) -> PermsResult<()> {
-    let mut tmp_name = path
-        .file_name()
-        .ok_or_else(|| PermsError::Storage(format!("{} has no file name", path.display())))?
-        .to_os_string();
-    tmp_name.push(".tmp");
-    let tmp = path.with_file_name(tmp_name);
+static UNIQUE: AtomicU64 = AtomicU64::new(0);
+
+/// A sibling of `path` named `<file name>.<process id>-<counter>.<extension>`, unique within
+/// this process and (through the process id) between processes.
+fn unique_sibling(path: &Path, extension: &str) -> Option<PathBuf> {
+    let mut name = path.file_name()?.to_os_string();
+    name.push(format!(
+        ".{}-{}.{extension}",
+        std::process::id(),
+        UNIQUE.fetch_add(1, Ordering::Relaxed)
+    ));
+    Some(path.with_file_name(name))
+}
+
+/// Writes `bytes` to a uniquely named `*.tmp` file next to `path` and syncs it. The unique
+/// name keeps two writers (two `JsonStorage` instances, two processes) from mixing their bytes
+/// in one temporary file. On failure nothing is left behind.
+fn write_tmp(path: &Path, bytes: &[u8]) -> PermsResult<PathBuf> {
+    let tmp = unique_sibling(path, "tmp")
+        .ok_or_else(|| PermsError::Storage(format!("{} has no file name", path.display())))?;
     let result = (|| -> std::io::Result<()> {
         let mut file = File::create(&tmp)?;
         file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&tmp, path)
+        file.sync_all()
     })();
     if let Err(e) = result {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    Ok(tmp)
+}
+
+/// Writes `bytes` to a temporary file in the same directory, syncs it and renames it over
+/// `path`.
+///
+/// Readers see the old or the new content, never a mix. If the rename fails (on Windows for
+/// example when the target is read-only or open without sharing) the error is returned, the old
+/// file is untouched and the temporary file is removed.
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> PermsResult<()> {
+    let tmp = write_tmp(path, bytes)?;
+    if let Err(e) = fs::rename(&tmp, path) {
         // Best effort: do not leave the temporary file behind.
         let _ = fs::remove_file(&tmp);
         return Err(e.into());
     }
     Ok(())
+}
+
+/// Reads a whole file, but fails with `InvalidData` instead of reading more than
+/// [`MAX_FILE_BYTES`].
+pub(super) fn read_capped(path: &Path) -> std::io::Result<Vec<u8>> {
+    let file = File::open(path)?;
+    let too_large = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("file is larger than {} MiB", MAX_FILE_BYTES / (1024 * 1024)),
+        )
+    };
+    let len = file.metadata()?.len();
+    if len > MAX_FILE_BYTES {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
+    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(too_large());
+    }
+    Ok(bytes)
+}
+
+/// `bytes` without a leading UTF-8 byte order mark.
+pub(super) fn strip_bom(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)
 }
 
 fn to_json<T: Serialize>(value: &T) -> PermsResult<Vec<u8>> {
@@ -172,6 +254,41 @@ pub struct JsonStorage {
     write_lock: Mutex<()>,
 }
 
+/// Best effort: deletes `*.tmp` and `*.bak` files that a crashed write or import left behind.
+/// Only files older than [`STALE_TMP_SECS`] are touched, so a writer in another process that is
+/// working right now keeps its file.
+fn remove_stale_temp_files(root: &Path) {
+    for dir in [
+        root.to_path_buf(),
+        root.join("groups"),
+        root.join("tracks"),
+        root.join("users"),
+    ] {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if !(name.ends_with(".tmp") || name.ends_with(".bak")) {
+                continue;
+            }
+            let old_enough = entry
+                .metadata()
+                .ok()
+                .filter(std::fs::Metadata::is_file)
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age.as_secs() >= STALE_TMP_SECS);
+            if old_enough {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -186,11 +303,12 @@ impl JsonStorage {
             fs::create_dir_all(root.join(dir))?;
         }
         let format_path = root.join("format.json");
-        match fs::read_to_string(&format_path) {
-            Ok(text) => {
-                let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
-                    PermsError::Storage(format!("{} is not valid: {e}", format_path.display()))
-                })?;
+        match read_capped(&format_path) {
+            Ok(bytes) => {
+                let value: serde_json::Value =
+                    serde_json::from_slice(strip_bom(&bytes)).map_err(|e| {
+                        PermsError::Storage(format!("{} is not valid: {e}", format_path.display()))
+                    })?;
                 let format = value.get("format").and_then(serde_json::Value::as_u64);
                 match format {
                     Some(f) if f == u64::from(FORMAT) => {}
@@ -215,6 +333,7 @@ impl JsonStorage {
             }
             Err(e) => return Err(e.into()),
         }
+        remove_stale_temp_files(root);
         Ok(Self {
             root: root.to_path_buf(),
             warnings: Mutex::new(Vec::new()),
@@ -252,7 +371,15 @@ impl JsonStorage {
     fn quarantine(&self, path: &Path, reason: &str) {
         let mut name = path.file_name().unwrap_or_default().to_os_string();
         name.push(format!(".corrupt-{}", now_secs()));
-        let target = path.with_file_name(name);
+        let mut target = path.with_file_name(&name);
+        // Never replace an earlier quarantined file that has the same name and second.
+        let mut n = 1;
+        while target.exists() && n < 1000 {
+            let mut numbered = name.clone();
+            numbered.push(format!("-{n}"));
+            target = path.with_file_name(numbered);
+            n += 1;
+        }
         match fs::rename(path, &target) {
             Ok(()) => self.warn(format!(
                 "{}: {reason}; moved to {}",
@@ -273,12 +400,16 @@ impl JsonStorage {
         path: &Path,
         check: impl Fn(&T) -> bool,
     ) -> PermsResult<Option<T>> {
-        let bytes = match fs::read(path) {
+        let bytes = match read_capped(path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                self.quarantine(path, &e.to_string());
+                return Ok(None);
+            }
             Err(e) => return Err(e.into()),
         };
-        match serde_json::from_slice::<T>(&bytes) {
+        match serde_json::from_slice::<T>(strip_bom(&bytes)) {
             Ok(value) if check(&value) => Ok(Some(value)),
             Ok(_) => {
                 self.quarantine(path, "content does not match the file name");
@@ -295,7 +426,12 @@ impl JsonStorage {
     /// files do not end in `.json` and are not listed.
     fn json_files(&self, kind: &str) -> PermsResult<Vec<(String, PathBuf)>> {
         let mut files = Vec::new();
-        for entry in fs::read_dir(self.dir(kind))? {
+        let entries = match fs::read_dir(self.dir(kind)) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(files),
+            Err(e) => return Err(e.into()),
+        };
+        for entry in entries {
             let entry = entry?;
             let file_name = entry.file_name();
             let Some(file_name) = file_name.to_str() else {
@@ -343,15 +479,68 @@ impl JsonStorage {
         Ok(users)
     }
 
-    /// Deletes every `*.json` file in `kind` whose stem is not in `keep`.
-    fn remove_others(&self, kind: &str, keep: &HashSet<String>) -> PermsResult<()> {
-        for (stem, path) in self.json_files(kind)? {
-            if !keep.contains(&stem) {
-                remove_if_exists(&path)?;
-            }
-        }
-        Ok(())
+    /// The `*.json` files of `kind` that are not part of the import (`keep` holds the
+    /// lower-case stems). Compared case-insensitively: on a case-insensitive file system a
+    /// stray `A.json` is the file that was just written as `a.json` and must not be removed.
+    fn files_not_in(&self, kind: &str, keep: &HashSet<String>) -> PermsResult<Vec<PathBuf>> {
+        Ok(self
+            .json_files(kind)?
+            .into_iter()
+            .filter(|(stem, _)| !keep.contains(&stem.to_ascii_lowercase()))
+            .map(|(_, path)| path)
+            .collect())
     }
+}
+
+/// The steps of an import, reported to the hook of [`JsonStorage::import_with_hook`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ImportStep {
+    /// Writing the n-th new file under a temporary name.
+    Stage(usize),
+    /// Moving the n-th staged file over its target.
+    Commit(usize),
+    /// Setting the n-th file that is not part of the bundle aside.
+    Remove(usize),
+    /// Everything is in place; the set-aside copies are about to be deleted.
+    Finish,
+}
+
+/// How many files an import stages between two failure-hook rounds.
+const STAGE_CHUNK: usize = 256;
+/// Threads used to write staged files.
+const STAGE_THREADS: usize = 8;
+
+/// Writes the files with up to [`STAGE_THREADS`] threads; the results keep the input order.
+fn write_parallel(files: &[(PathBuf, Vec<u8>)]) -> Vec<PermsResult<PathBuf>> {
+    let per_thread = files.len().div_ceil(STAGE_THREADS).max(1);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = files
+            .chunks(per_thread)
+            .map(|part| {
+                scope.spawn(move || {
+                    part.iter()
+                        .map(|(path, bytes)| write_tmp(path, bytes))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| {
+                h.join().unwrap_or_else(|_| {
+                    vec![Err(PermsError::Storage("a writer thread panicked".into()))]
+                })
+            })
+            .collect()
+    })
+}
+
+/// What to do to take back one step of an import.
+enum Undo {
+    /// Delete a staged file (or a file that did not exist before).
+    Delete(PathBuf),
+    /// Put the saved copy `.0` back at `.1`.
+    Restore(PathBuf, PathBuf),
 }
 
 impl Storage for JsonStorage {
@@ -392,6 +581,7 @@ impl Storage for JsonStorage {
     }
 
     fn save_user(&self, user: &User) -> PermsResult<()> {
+        check_name("primary group", &user.primary_group)?;
         let _guard = lock(&self.write_lock);
         atomic_write(&self.user_path(user.uuid), &to_json(user)?)
     }
@@ -424,6 +614,18 @@ impl Storage for JsonStorage {
     }
 
     fn import(&self, bundle: &Bundle) -> PermsResult<()> {
+        self.import_with_hook(bundle, &mut |_| Ok(()))
+    }
+}
+
+impl JsonStorage {
+    /// `import` with a hook that is called before every step and may fail it; the tests use it
+    /// to prove that a failure at any step leaves the old data complete.
+    pub(crate) fn import_with_hook(
+        &self,
+        bundle: &Bundle,
+        hook: &mut dyn FnMut(ImportStep) -> std::io::Result<()>,
+    ) -> PermsResult<()> {
         validate_bundle(bundle)?;
         let _guard = lock(&self.write_lock);
         // Serialise everything first so that a failure here touches no file.
@@ -439,25 +641,134 @@ impl Storage for JsonStorage {
         for user in &bundle.users {
             user_files.push((self.user_path(user.uuid), to_json(user)?));
         }
-        for (path, bytes) in group_files.iter().chain(&track_files).chain(&user_files) {
-            atomic_write(path, bytes)?;
+        let files: Vec<(PathBuf, Vec<u8>)> = group_files
+            .into_iter()
+            .chain(track_files)
+            .chain(user_files)
+            .collect();
+        let mut undo: Vec<Undo> = Vec::new();
+        let mut saved: Vec<PathBuf> = Vec::new();
+        match self.run_import(bundle, &files, hook, &mut undo, &mut saved) {
+            Ok(()) => {
+                for path in saved {
+                    let _ = fs::remove_file(path);
+                }
+                Ok(())
+            }
+            Err(e) => {
+                for step in undo.into_iter().rev() {
+                    match step {
+                        Undo::Delete(path) => {
+                            let _ = fs::remove_file(path);
+                        }
+                        Undo::Restore(copy, target) => {
+                            if fs::rename(&copy, &target).is_err() {
+                                // A rename can fail where a copy works; never lose the data.
+                                let _ =
+                                    fs::copy(&copy, &target).and_then(|_| fs::remove_file(&copy));
+                            }
+                        }
+                    }
+                }
+                Err(e)
+            }
         }
-        self.remove_others(
+    }
+
+    /// Stage, commit, remove. Records in `undo` everything that has to be taken back and in
+    /// `saved` the copies that are deleted after a success.
+    fn run_import(
+        &self,
+        bundle: &Bundle,
+        files: &[(PathBuf, Vec<u8>)],
+        hook: &mut dyn FnMut(ImportStep) -> std::io::Result<()>,
+        undo: &mut Vec<Undo>,
+        saved: &mut Vec<PathBuf>,
+    ) -> PermsResult<()> {
+        // Phase 1: write everything under temporary names. Nothing visible changes yet.
+        // Syncing every file is slow (milliseconds each), so a chunk is written by several
+        // threads at once. The hook still runs once per file, in order, before its chunk.
+        let mut staged: Vec<PathBuf> = Vec::with_capacity(files.len());
+        for (chunk_no, chunk) in files.chunks(STAGE_CHUNK).enumerate() {
+            let mut hook_error = None;
+            let mut ready = 0;
+            for i in 0..chunk.len() {
+                if let Err(e) = hook(ImportStep::Stage(chunk_no * STAGE_CHUNK + i)) {
+                    hook_error = Some(e);
+                    break;
+                }
+                ready += 1;
+            }
+            let results = write_parallel(&chunk[..ready]);
+            let mut write_error = None;
+            for result in results {
+                match result {
+                    Ok(tmp) => {
+                        undo.push(Undo::Delete(tmp.clone()));
+                        staged.push(tmp);
+                    }
+                    Err(e) => write_error = write_error.or(Some(e)),
+                }
+            }
+            if let Some(e) = write_error {
+                return Err(e);
+            }
+            if let Some(e) = hook_error {
+                return Err(e.into());
+            }
+        }
+        // Phase 2: swap the staged files in, keeping a copy of every file they replace.
+        for (i, ((path, _), tmp)) in files.iter().zip(&staged).enumerate() {
+            hook(ImportStep::Commit(i))?;
+            let existed = path.exists();
+            if existed {
+                let copy = unique_sibling(path, "bak").ok_or_else(|| {
+                    PermsError::Storage(format!("{} has no file name", path.display()))
+                })?;
+                fs::copy(path, &copy)?;
+                undo.push(Undo::Restore(copy.clone(), path.clone()));
+                saved.push(copy);
+            }
+            fs::rename(tmp, path)?;
+            if !existed {
+                undo.push(Undo::Delete(path.clone()));
+            }
+        }
+        // Phase 3: set the files that are not part of the bundle aside.
+        let mut others = self.files_not_in(
             "groups",
             &bundle.groups.iter().map(|g| g.name.clone()).collect(),
         )?;
-        self.remove_others(
+        others.extend(self.files_not_in(
             "tracks",
             &bundle.tracks.iter().map(|t| t.name.clone()).collect(),
-        )?;
-        self.remove_others(
-            "users",
-            &bundle
-                .users
-                .iter()
-                .map(|u| uuid_file_stem(u.uuid))
-                .collect(),
-        )?;
+        )?);
+        others.extend(
+            self.files_not_in(
+                "users",
+                &bundle
+                    .users
+                    .iter()
+                    .map(|u| uuid_file_stem(u.uuid))
+                    .collect(),
+            )?,
+        );
+        for (i, path) in others.iter().enumerate() {
+            hook(ImportStep::Remove(i))?;
+            let Some(copy) = unique_sibling(path, "bak") else {
+                continue;
+            };
+            match fs::rename(path, &copy) {
+                Ok(()) => {
+                    undo.push(Undo::Restore(copy.clone(), path.clone()));
+                    saved.push(copy);
+                }
+                // Someone else removed it first: that is what we wanted anyway.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        hook(ImportStep::Finish)?;
         Ok(())
     }
 }
@@ -953,5 +1264,789 @@ mod tests {
         }
         let store = open(&dir);
         assert_eq!(store.export().expect("export").groups.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod edge_tests {
+    use super::testutil::{TempDir, sample_bundle};
+    use super::*;
+    use crate::model::Node;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    fn open(dir: &TempDir) -> JsonStorage {
+        JsonStorage::open(dir.path()).expect("open")
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .expect("read_dir")
+            .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn user_file(dir: &TempDir, uuid: u128) -> PathBuf {
+        dir.path().join("users").join(format!("{uuid:032x}.json"))
+    }
+
+    #[test]
+    fn windows_device_names_are_invalid() {
+        for name in [
+            "con", "prn", "aux", "nul", "com1", "com0", "com9", "lpt1", "lpt9", "lpt0",
+        ] {
+            assert!(!valid_name(name), "{name} must be rejected");
+        }
+        for name in [
+            "console", "com", "com10", "lpt", "com1a", "nu", "auxx", "c0m1",
+        ] {
+            assert!(valid_name(name), "{name} must stay valid");
+        }
+        let dir = TempDir::new();
+        let store = open(&dir);
+        assert!(matches!(
+            store.save_group(&Group::new("con")),
+            Err(PermsError::Invalid(_))
+        ));
+        assert!(matches!(
+            store.delete_track("nul"),
+            Err(PermsError::Invalid(_))
+        ));
+        let mut bundle = sample_bundle();
+        bundle.groups[0].name = "com1".into();
+        assert!(matches!(store.import(&bundle), Err(PermsError::Invalid(_))));
+    }
+
+    #[test]
+    fn names_with_dot_or_space_at_the_end_are_invalid() {
+        for name in [
+            "a.",
+            "a ",
+            "a.json",
+            " a",
+            "a\u{0}",
+            "a\u{202e}",
+            "a:b",
+            "a*",
+        ] {
+            assert!(!valid_name(name), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn longest_name_round_trips() {
+        let dir = TempDir::new();
+        let store = open(&dir);
+        let name = "z".repeat(64);
+        store.save_group(&Group::new(&name)).expect("save");
+        let mut track = Track::new(&name);
+        track.groups = vec![name.clone()];
+        store.save_track(&track).expect("save");
+        assert_eq!(store.load_groups().expect("load")[0].name, name);
+        store.delete_group(&name).expect("delete");
+        assert!(store.load_groups().expect("load").is_empty());
+    }
+
+    #[test]
+    fn deep_and_unicode_root_works() {
+        let dir = TempDir::new();
+        let mut root = dir.path().join("Ünïcödé-日本語-ルート");
+        for _ in 0..8 {
+            root = root.join("a".repeat(30));
+        }
+        let store = match JsonStorage::open(&root) {
+            Ok(store) => store,
+            Err(e) => {
+                // A platform without long path support may refuse; it must be an error.
+                assert!(matches!(e, PermsError::Storage(_)));
+                return;
+            }
+        };
+        let name = "n".repeat(64);
+        store.save_group(&Group::new(&name)).expect("save");
+        assert_eq!(store.load_groups().expect("load").len(), 1);
+        store.import(&sample_bundle()).expect("import");
+        assert_eq!(store.export().expect("export").groups.len(), 2);
+    }
+
+    #[test]
+    fn stray_upper_case_group_file_is_set_aside() {
+        let dir = TempDir::new();
+        let store = open(&dir);
+        store.save_group(&Group::new("a")).expect("save");
+        let stray = dir.path().join("groups").join("A.json");
+        let json = serde_json::to_string(&Group::new("a")).expect("json");
+        fs::write(&stray, json).expect("write");
+        let case_insensitive = names(&dir.path().join("groups")).len() == 1;
+        let groups = store.load_groups().expect("load");
+        assert_eq!(groups.len(), 1);
+        assert!(groups.iter().all(|g| g.name == "a"));
+        if !case_insensitive {
+            assert_eq!(store.take_warnings().len(), 1);
+        }
+    }
+
+    #[test]
+    fn upper_case_hex_user_file_is_set_aside_not_read() {
+        let dir = TempDir::new();
+        let store = open(&dir);
+        let uuid = 0xabcdef_u128;
+        let upper = dir.path().join("users").join(format!("{uuid:032X}.json"));
+        let json = serde_json::to_string(&User::new(uuid, "Hand", "default")).expect("json");
+        fs::write(&upper, json).expect("write");
+        let listed = store.list_users().expect("list");
+        // Never two entries for one user, whatever the file system.
+        assert!(listed.len() <= 1);
+        if listed.is_empty() {
+            assert_eq!(store.take_warnings().len(), 1);
+            assert!(
+                names(&dir.path().join("users"))
+                    .iter()
+                    .any(|n| n.contains(".corrupt-"))
+            );
+        }
+    }
+
+    #[test]
+    fn wrong_or_odd_uuid_file_names_are_not_trusted() {
+        let dir = TempDir::new();
+        let store = open(&dir);
+        let users = dir.path().join("users");
+        let json = serde_json::to_string(&User::new(5, "X", "default")).expect("json");
+        for name in [
+            "5.json",
+            "short.json",
+            &format!("{}.json", "f".repeat(40)),
+            ".json",
+        ] {
+            fs::write(users.join(name), &json).expect("write");
+        }
+        assert!(store.list_users().expect("list").is_empty());
+        assert!(!store.take_warnings().is_empty());
+        assert_eq!(store.load_user(5).expect("load"), None);
+    }
+
+    fn corrupt_group_is_quarantined(content: &[u8]) {
+        let dir = TempDir::new();
+        let store = open(&dir);
+        store.save_group(&Group::new("ok")).expect("save");
+        fs::write(dir.path().join("groups").join("bad.json"), content).expect("write");
+        let groups = store.load_groups().expect("load must not fail");
+        assert_eq!(groups.len(), 1);
+        assert_eq!(store.take_warnings().len(), 1);
+        assert_eq!(store.export().expect("export").groups.len(), 1);
+    }
+
+    #[test]
+    fn corrupt_contents_are_quarantined() {
+        corrupt_group_is_quarantined(b"");
+        corrupt_group_is_quarantined(b"{\"name\":\"bad\",\"nodes\":[{\"key\":\"a\"");
+        corrupt_group_is_quarantined(b"{\"name\":5,\"nodes\":7}");
+        corrupt_group_is_quarantined(b"{\"name\":\"bad\",\"nodes\":[{\"key\":1}]}");
+        corrupt_group_is_quarantined(
+            b"{\"name\":\"bad\",\"nodes\":[{\"key\":\"a\",\"expiry_ms\":1.5}]}",
+        );
+        corrupt_group_is_quarantined(b"{\"name\":\"b\xff\xfed\",\"nodes\":[]}");
+        corrupt_group_is_quarantined(&[0xff, 0xfe, 0x00, 0x01]);
+        corrupt_group_is_quarantined(b"null");
+        corrupt_group_is_quarantined(b"\x00\x00\x00\x00");
+    }
+
+    #[test]
+    fn bom_prefixed_files_load() {
+        let dir = TempDir::new();
+        let store = open(&dir);
+        let mut group = Group::new("bom");
+        group.nodes.push(Node::permission("a.b", true));
+        let mut bytes = b"\xEF\xBB\xBF".to_vec();
+        bytes.extend(serde_json::to_vec(&group).expect("json"));
+        fs::write(dir.path().join("groups").join("bom.json"), &bytes).expect("write");
+        let user = User::new(9, "Bom", "bom");
+        let mut ubytes = b"\xEF\xBB\xBF".to_vec();
+        ubytes.extend(serde_json::to_vec(&user).expect("json"));
+        fs::write(user_file(&dir, 9), &ubytes).expect("write");
+        assert_eq!(store.load_groups().expect("load"), vec![group]);
+        assert_eq!(store.load_user(9).expect("load"), Some(user));
+        assert!(store.take_warnings().is_empty());
+    }
+
+    #[test]
+    fn format_json_edge_cases() {
+        let dir = TempDir::new();
+        let path = dir.path().join("format.json");
+        fs::write(&path, b"\xEF\xBB\xBF{\"format\":1}").expect("write");
+        JsonStorage::open(dir.path()).expect("bom format");
+        for bad in [
+            &b""[..],
+            b"{\"format\":0}",
+            b"{\"format\":-1}",
+            b"{\"format\":\"1\"}",
+            b"{\"format\":1.5}",
+            b"{\"format\":99999999999999999999}",
+            b"[1]",
+            b"\xff\xfe",
+        ] {
+            fs::write(&path, bad).expect("write");
+            assert!(
+                matches!(JsonStorage::open(dir.path()), Err(PermsError::Storage(_))),
+                "{bad:?}"
+            );
+            assert_eq!(fs::read(&path).expect("read"), bad, "never overwritten");
+        }
+        fs::remove_file(&path).expect("remove");
+        fs::create_dir(&path).expect("dir");
+        assert!(JsonStorage::open(dir.path()).is_err());
+        fs::remove_dir(&path).expect("remove");
+        JsonStorage::open(dir.path()).expect("missing is created");
+        assert!(path.is_file());
+    }
+
+    #[test]
+    fn root_that_is_a_file_is_an_error() {
+        let dir = TempDir::new();
+        let file = dir.path().join("root");
+        fs::write(&file, "x").expect("write");
+        assert!(JsonStorage::open(&file).is_err());
+        let root = dir.path().join("r2");
+        fs::create_dir(&root).expect("dir");
+        fs::write(root.join("groups"), "x").expect("write");
+        assert!(JsonStorage::open(&root).is_err());
+    }
+
+    #[test]
+    fn expiry_extremes_round_trip() {
+        let dir = TempDir::new();
+        let store = open(&dir);
+        let mut user = User::new(1, "Max", "default");
+        user.nodes
+            .push(Node::permission("a", true).expiring_at(i64::MAX));
+        user.nodes
+            .push(Node::permission("b", true).expiring_at(i64::MIN));
+        user.nodes
+            .push(Node::permission("b", true).expiring_at(i64::MIN));
+        store.save_user(&user).expect("save");
+        assert_eq!(store.load_user(1).expect("load"), Some(user));
+    }
+
+    #[test]
+    fn duplicate_nodes_are_kept_as_written() {
+        let dir = TempDir::new();
+        let store = open(&dir);
+        let mut group = Group::new("dup");
+        group.nodes = vec![Node::permission("a", true); 3];
+        store.save_group(&group).expect("save");
+        assert_eq!(store.load_groups().expect("load")[0].nodes.len(), 3);
+    }
+
+    #[test]
+    fn oversized_file_is_set_aside_without_being_read() {
+        let dir = TempDir::new();
+        let store = open(&dir);
+        let big = dir.path().join("groups").join("big.json");
+        let file = File::create(&big).expect("create");
+        file.set_len(MAX_FILE_BYTES + 1).expect("sparse");
+        drop(file);
+        assert!(store.load_groups().expect("load").is_empty());
+        let warnings = store.take_warnings();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("larger than"));
+    }
+
+    #[test]
+    fn large_valid_file_loads() {
+        let dir = TempDir::new();
+        let store = open(&dir);
+        let mut group = Group::new("fat");
+        let node = Node::permission(&"p".repeat(200), true);
+        group.nodes = vec![node; 200_000];
+        store.save_group(&group).expect("save");
+        let size = fs::metadata(dir.path().join("groups").join("fat.json"))
+            .expect("meta")
+            .len();
+        assert!(size > 20 * 1024 * 1024 && size < MAX_FILE_BYTES, "{size}");
+        assert_eq!(store.load_groups().expect("load")[0].nodes.len(), 200_000);
+    }
+
+    #[test]
+    fn many_users_list_quickly() {
+        list_many_users(2_000);
+    }
+
+    /// 20,000 users; slow on Windows because of the file creations: run with `--ignored`.
+    #[test]
+    #[ignore]
+    fn twenty_thousand_users_list_quickly() {
+        list_many_users(20_000);
+    }
+
+    fn list_many_users(count: u128) {
+        let dir = TempDir::new();
+        let store = open(&dir);
+        let start = Instant::now();
+        for i in 0..count {
+            let mut u = User::new(i * 7919 + 1, &format!("Player{i}"), "default");
+            u.nodes.push(Node::permission("a.b", true));
+            fs::write(user_file(&dir, u.uuid), to_json(&u).expect("json")).expect("write");
+        }
+        let written = start.elapsed();
+        let start = Instant::now();
+        let listed = store.list_users().expect("list");
+        let listing = start.elapsed();
+        assert_eq!(listed.len() as u128, count);
+        assert!(listed.windows(2).all(|w| w[0].uuid < w[1].uuid));
+        eprintln!("{count} users: write {written:?}, list {listing:?}");
+        assert!(listing.as_secs() < 30);
+        // One bad file among many does not stop the listing.
+        fs::write(user_file(&dir, 1), "x").expect("write");
+        assert_eq!(store.list_users().expect("list").len() as u128, count - 1);
+    }
+
+    #[test]
+    fn directory_in_place_of_a_file() {
+        let dir = TempDir::new();
+        let store = open(&dir);
+        let path = dir.path().join("groups").join("g.json");
+        fs::create_dir(&path).expect("dir");
+        assert!(store.load_groups().expect("load").is_empty());
+        assert!(store.save_group(&Group::new("g")).is_err());
+        assert!(path.is_dir());
+        assert!(
+            names(&dir.path().join("groups"))
+                .iter()
+                .all(|n| !n.ends_with(".tmp"))
+        );
+        assert!(store.delete_group("g").is_err());
+        fs::create_dir(user_file(&dir, 4)).expect("dir");
+        assert!(store.load_user(4).is_err());
+        assert!(store.list_users().expect("list").is_empty());
+        assert!(store.export().is_ok());
+    }
+
+    #[test]
+    fn read_only_target_reports_or_replaces_and_never_corrupts() {
+        let dir = TempDir::new();
+        let store = open(&dir);
+        let mut group = Group::new("ro");
+        store.save_group(&group).expect("save");
+        let path = dir.path().join("groups").join("ro.json");
+        let old = fs::read(&path).expect("read");
+        let mut perms = fs::metadata(&path).expect("meta").permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&path, perms).expect("perms");
+        group.nodes.push(Node::permission("new", true));
+        let result = store.save_group(&group);
+        let now = fs::read(&path).expect("read");
+        match result {
+            // Windows refuses to replace a read-only file; Unix replaces it (directory rights).
+            Err(_) => assert_eq!(now, old, "the old file must stay intact"),
+            Ok(()) => assert_ne!(now, old),
+        }
+        assert!(
+            names(&dir.path().join("groups"))
+                .iter()
+                .all(|n| !n.ends_with(".tmp"))
+        );
+        let mut perms = fs::metadata(&path).expect("meta").permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        fs::set_permissions(&path, perms).expect("perms");
+    }
+
+    #[test]
+    fn rename_over_a_file_that_is_open_for_reading() {
+        let dir = TempDir::new();
+        let path = dir.path().join("f.json");
+        atomic_write(&path, b"old").expect("write");
+        let mut reader = File::open(&path).expect("open");
+        let result = atomic_write(&path, b"new");
+        let mut seen = String::new();
+        reader.read_to_string(&mut seen).expect("read");
+        drop(reader);
+        match result {
+            // Rust opens files with shared delete on Windows, so this normally succeeds; the
+            // open handle keeps reading the old content.
+            Ok(()) => assert_eq!(fs::read(&path).expect("read"), b"new"),
+            Err(_) => assert_eq!(fs::read(&path).expect("read"), b"old"),
+        }
+        assert_eq!(seen, "old");
+        assert!(names(dir.path()).iter().all(|n| !n.ends_with(".tmp")));
+    }
+
+    #[test]
+    fn failed_write_keeps_old_content_and_leaves_no_tmp() {
+        let dir = TempDir::new();
+        let store = open(&dir);
+        let mut group = Group::new("g");
+        store.save_group(&group).expect("save");
+        let before = store.load_groups().expect("load");
+        // Replace the target directory by a file: every write must fail cleanly.
+        let groups = dir.path().join("groups");
+        let moved = dir.path().join("groups-moved");
+        fs::rename(&groups, &moved).expect("move");
+        fs::write(&groups, "not a directory").expect("file");
+        group.nodes.push(Node::permission("x", true));
+        assert!(store.save_group(&group).is_err());
+        assert!(store.import(&sample_bundle()).is_err());
+        assert_eq!(fs::read(&groups).expect("read"), b"not a directory");
+        fs::remove_file(&groups).expect("remove");
+        fs::rename(&moved, &groups).expect("restore");
+        assert_eq!(store.load_groups().expect("load"), before);
+        for sub in ["groups", "tracks", "users", ""] {
+            assert!(
+                names(&dir.path().join(sub))
+                    .iter()
+                    .all(|n| !n.ends_with(".tmp"))
+            );
+        }
+    }
+
+    #[test]
+    fn leftover_tmp_and_corrupt_files_do_not_break_loading() {
+        let dir = TempDir::new();
+        {
+            let store = open(&dir);
+            store.save_group(&Group::new("g")).expect("save");
+        }
+        let groups = dir.path().join("groups");
+        fs::write(groups.join("g.json.tmp"), "{ half").expect("write");
+        fs::write(groups.join("g.json.123-4.tmp"), "{ half").expect("write");
+        fs::write(groups.join("g.json.corrupt-1700000000"), "old").expect("write");
+        fs::write(groups.join("x.json.5-6.bak"), "old").expect("write");
+        let store = open(&dir);
+        assert_eq!(store.load_groups().expect("load").len(), 1);
+        assert!(store.take_warnings().is_empty());
+        store.save_group(&Group::new("g")).expect("save again");
+        store.import(&sample_bundle()).expect("import");
+        assert!(names(&groups).contains(&"g.json.corrupt-1700000000".to_owned()));
+    }
+
+    #[test]
+    fn stale_tmp_files_are_cleaned_by_open_but_fresh_ones_are_kept() {
+        let dir = TempDir::new();
+        open(&dir);
+        let old = dir.path().join("groups").join("a.json.1-1.tmp");
+        let fresh = dir.path().join("groups").join("b.json.1-2.tmp");
+        fs::write(&old, "x").expect("write");
+        fs::write(&fresh, "x").expect("write");
+        let file = File::options().write(true).open(&old).expect("open");
+        file.set_modified(SystemTime::now() - std::time::Duration::from_secs(3600))
+            .expect("mtime");
+        drop(file);
+        open(&dir);
+        assert!(!old.exists());
+        assert!(fresh.exists());
+    }
+
+    #[test]
+    fn quarantine_never_replaces_an_earlier_quarantined_file() {
+        let dir = TempDir::new();
+        let store = open(&dir);
+        let bad = dir.path().join("groups").join("bad.json");
+        for i in 0..3 {
+            fs::write(&bad, format!("broken {i}")).expect("write");
+            store.load_groups().expect("load");
+        }
+        let kept = names(&dir.path().join("groups"));
+        assert_eq!(kept.len(), 3, "{kept:?}");
+    }
+
+    #[test]
+    fn two_storages_writing_the_same_file_never_tear_it() {
+        let dir = TempDir::new();
+        let a = Arc::new(open(&dir));
+        let b = Arc::new(open(&dir));
+        let mut handles = Vec::new();
+        for (id, store) in [(0, a.clone()), (1, b.clone())] {
+            handles.push(std::thread::spawn(move || {
+                let mut failures = 0;
+                for i in 0..150 {
+                    let mut group = Group::new("shared");
+                    group.nodes = (0..50)
+                        .map(|n| Node::permission(&format!("w{id}.n{i}.{n}"), true))
+                        .collect();
+                    if store.save_group(&group).is_err() {
+                        failures += 1;
+                    }
+                }
+                failures
+            }));
+        }
+        let reader = {
+            let store = a.clone();
+            std::thread::spawn(move || {
+                for _ in 0..300 {
+                    let groups = store.load_groups().expect("load");
+                    assert!(groups.len() <= 1);
+                }
+            })
+        };
+        let failures: i32 = handles.into_iter().map(|h| h.join().expect("join")).sum();
+        reader.join().expect("reader");
+        eprintln!("concurrent write failures: {failures}");
+        assert!(a.take_warnings().is_empty(), "a torn file was quarantined");
+        assert!(b.take_warnings().is_empty());
+        let groups = a.load_groups().expect("load");
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].nodes.len(), 50);
+        let prefix = &groups[0].nodes[0].key[..2];
+        assert!(groups[0].nodes.iter().all(|n| n.key.starts_with(prefix)));
+        assert_eq!(names(&dir.path().join("groups")), ["shared.json"]);
+    }
+
+    #[test]
+    fn readers_never_see_a_partial_file_while_it_is_replaced() {
+        let dir = TempDir::new();
+        let store = Arc::new(open(&dir));
+        store
+            .save_user(&User::new(1, "U", "default"))
+            .expect("save");
+        let writer = {
+            let store = store.clone();
+            std::thread::spawn(move || {
+                for i in 0..200 {
+                    let mut user = User::new(1, "U", "default");
+                    user.nodes = (0..100)
+                        .map(|n| Node::permission(&format!("k{i}.{n}"), true))
+                        .collect();
+                    let _ = store.save_user(&user);
+                }
+            })
+        };
+        for _ in 0..400 {
+            // A transient error is allowed, a torn file is not (it would be quarantined).
+            let _ = store.load_user(1);
+        }
+        writer.join().expect("join");
+        assert!(store.take_warnings().is_empty(), "a reader saw a torn file");
+    }
+
+    #[test]
+    fn import_of_1000_groups() {
+        import_many_groups(1_000);
+    }
+
+    /// 10,000 groups; about a minute on Windows because of the file creations: `--ignored`.
+    #[test]
+    #[ignore]
+    fn import_of_10000_groups() {
+        import_many_groups(10_000);
+    }
+
+    fn import_many_groups(count: usize) {
+        let dir = TempDir::new();
+        let store = open(&dir);
+        let groups: Vec<Group> = (0..count).map(|i| Group::new(&format!("g{i}"))).collect();
+        let mut bundle = Bundle {
+            format: 1,
+            groups,
+            ..Bundle::default()
+        };
+        let mut chain = Group::new("chain");
+        chain.nodes.push(Node::parent("g0"));
+        bundle.groups.push(chain);
+        let start = Instant::now();
+        store.import(&bundle).expect("import");
+        eprintln!("import {count} groups: {:?}", start.elapsed());
+        assert_eq!(store.load_groups().expect("load").len(), count + 1);
+        assert!(
+            names(&dir.path().join("groups"))
+                .iter()
+                .all(|n| n.ends_with(".json"))
+        );
+    }
+
+    fn user_with_primary(primary: &str) -> Bundle {
+        Bundle {
+            format: 1,
+            groups: vec![Group::new("default")],
+            tracks: Vec::new(),
+            users: vec![User {
+                uuid: 1,
+                name: "U".into(),
+                primary_group: primary.into(),
+                nodes: Vec::new(),
+            }],
+        }
+    }
+
+    #[test]
+    fn user_whose_primary_group_is_missing_is_accepted() {
+        let dir = TempDir::new();
+        let store = open(&dir);
+        let bundle = user_with_primary("gone");
+        store.import(&bundle).expect("import");
+        assert_eq!(store.export().expect("export"), bundle);
+        // A user node that points to a missing group is accepted for the same reason.
+        let mut bundle = user_with_primary("default");
+        bundle.users[0].nodes.push(Node::parent("gone"));
+        store.import(&bundle).expect("import");
+    }
+
+    #[test]
+    fn invalid_primary_group_cannot_be_saved() {
+        let dir = TempDir::new();
+        let store = open(&dir);
+        for bad in ["", "Default", "../x", "con"] {
+            let user = User {
+                uuid: 1,
+                name: "U".into(),
+                primary_group: bad.into(),
+                nodes: Vec::new(),
+            };
+            assert!(
+                matches!(store.save_user(&user), Err(PermsError::Invalid(_))),
+                "{bad:?}"
+            );
+        }
+        assert!(store.list_users().expect("list").is_empty());
+    }
+
+    #[test]
+    fn import_rejects_case_variants_and_missing_references() {
+        let dir = TempDir::new();
+        let store = open(&dir);
+        let mut bundle = sample_bundle();
+        bundle.groups.push(Group {
+            name: "Default".into(),
+            nodes: Vec::new(),
+        });
+        assert!(matches!(store.import(&bundle), Err(PermsError::Invalid(_))));
+        let mut bundle = sample_bundle();
+        bundle.tracks.push(Track {
+            name: "STAFF".into(),
+            groups: Vec::new(),
+        });
+        assert!(matches!(store.import(&bundle), Err(PermsError::Invalid(_))));
+        let mut bundle = sample_bundle();
+        bundle.tracks[0].groups.push("missing".into());
+        assert!(matches!(store.import(&bundle), Err(PermsError::Invalid(_))));
+        let mut bundle = sample_bundle();
+        bundle.groups[0].nodes.push(Node::parent("missing"));
+        assert!(matches!(store.import(&bundle), Err(PermsError::Invalid(_))));
+        assert!(store.export().expect("export").groups.is_empty());
+    }
+
+    #[test]
+    fn import_failure_at_every_step_keeps_old_data() {
+        let dir = TempDir::new();
+        let store = open(&dir);
+        // Old data overlaps with the bundle (admin, user 7) and has extras.
+        let mut old_admin = Group::new("admin");
+        old_admin.nodes.push(Node::permission("old.admin", true));
+        store.save_group(&old_admin).expect("save");
+        store.save_group(&Group::new("legacy")).expect("save");
+        store.save_track(&Track::new("legacy")).expect("save");
+        store
+            .save_user(&User::new(7, "Old Alex", "legacy"))
+            .expect("save");
+        store
+            .save_user(&User::new(99, "Gone", "legacy"))
+            .expect("save");
+        let before = store.export().expect("export");
+        let listing = || -> Vec<Vec<String>> {
+            ["", "groups", "tracks", "users"]
+                .iter()
+                .map(|s| names(&dir.path().join(s)))
+                .collect()
+        };
+        let files_before = listing();
+
+        let mut steps = 0usize;
+        let mut seen_remove = false;
+        let mut seen_commit = false;
+        store
+            .import_with_hook(&sample_bundle(), &mut |step| {
+                steps += 1;
+                seen_remove |= matches!(step, ImportStep::Remove(_));
+                seen_commit |= matches!(step, ImportStep::Commit(_));
+                Ok(())
+            })
+            .expect("counting run");
+        assert!(steps >= 10 && seen_remove && seen_commit, "{steps}");
+        store.import(&before).expect("reset");
+        assert_eq!(store.export().expect("export"), before);
+        assert_eq!(listing(), files_before);
+
+        for fail_at in 0..steps {
+            let mut count = 0usize;
+            let result = store.import_with_hook(&sample_bundle(), &mut |step| {
+                let hit = count == fail_at;
+                count += 1;
+                if hit {
+                    Err(std::io::Error::other(format!("injected at {step:?}")))
+                } else {
+                    Ok(())
+                }
+            });
+            assert!(result.is_err(), "step {fail_at} did not fail");
+            assert_eq!(
+                store.export().expect("export"),
+                before,
+                "after failing step {fail_at}"
+            );
+            assert_eq!(
+                listing(),
+                files_before,
+                "stray files after failing step {fail_at}"
+            );
+            assert!(store.take_warnings().is_empty());
+        }
+        store.import(&sample_bundle()).expect("import");
+        for sub in ["groups", "tracks", "users", ""] {
+            assert!(
+                names(&dir.path().join(sub))
+                    .iter()
+                    .all(|n| !n.ends_with(".tmp") && !n.ends_with(".bak")),
+                "{sub}"
+            );
+        }
+    }
+
+    #[test]
+    fn import_keeps_a_case_variant_of_an_imported_name() {
+        // On a case-insensitive file system a stray `A.json` is the file that import just
+        // wrote as `a.json`; it must not be deleted afterwards.
+        let dir = TempDir::new();
+        let store = open(&dir);
+        let bundle = Bundle {
+            format: 1,
+            groups: vec![Group::new("a")],
+            ..Bundle::default()
+        };
+        fs::write(
+            dir.path().join("groups").join("A.json"),
+            serde_json::to_string(&Group::new("a")).expect("json"),
+        )
+        .expect("write");
+        store.import(&bundle).expect("import");
+        assert_eq!(store.export().expect("export").groups.len(), 1);
+    }
+
+    #[test]
+    fn import_while_another_instance_adds_files() {
+        let dir = TempDir::new();
+        let importer = Arc::new(open(&dir));
+        let other = Arc::new(open(&dir));
+        let adder = {
+            let other = other.clone();
+            std::thread::spawn(move || {
+                for i in 0..100 {
+                    let _ = other.save_group(&Group::new(&format!("new{i}")));
+                }
+            })
+        };
+        let mut failures = 0;
+        for _ in 0..5 {
+            if importer.import(&sample_bundle()).is_err() {
+                failures += 1;
+            }
+        }
+        adder.join().expect("join");
+        eprintln!("import failures during concurrent adds: {failures}");
+        let groups = importer.load_groups().expect("load");
+        assert!(groups.iter().any(|g| g.name == "admin"));
+        assert!(importer.take_warnings().is_empty());
     }
 }

@@ -73,6 +73,7 @@ impl Storage for MemoryStorage {
     }
 
     fn save_user(&self, user: &User) -> PermsResult<()> {
+        check_name("primary group", &user.primary_group)?;
         self.data().users.insert(user.uuid, user.clone());
         Ok(())
     }
@@ -239,5 +240,134 @@ mod tests {
             json.load_groups().expect("load"),
             memory.load_groups().expect("load")
         );
+    }
+
+    /// Both stores must give the same answer (accepted or the same error kind) to every
+    /// operation, and end in the same state.
+    #[test]
+    fn parity_with_json_storage_on_validation() {
+        let dir = TempDir::new();
+        let json = JsonStorage::open(dir.path()).expect("open");
+        let memory = MemoryStorage::new();
+        let kind = |r: PermsResult<()>| r.map_err(|e| std::mem::discriminant(&e));
+        for name in [
+            "",
+            "a",
+            "A",
+            "con",
+            "nul",
+            "com1",
+            "lpt9",
+            "console",
+            "a.",
+            "a b",
+            "../x",
+            "a/b",
+            "ä",
+            "-",
+            "_",
+            "0",
+            &"a".repeat(64),
+            &"a".repeat(65),
+        ] {
+            let group = Group {
+                name: name.to_owned(),
+                nodes: Vec::new(),
+            };
+            let track = Track {
+                name: name.to_owned(),
+                groups: Vec::new(),
+            };
+            assert_eq!(
+                kind(json.save_group(&group)),
+                kind(memory.save_group(&group)),
+                "{name:?}"
+            );
+            assert_eq!(
+                kind(json.save_track(&track)),
+                kind(memory.save_track(&track)),
+                "{name:?}"
+            );
+            assert_eq!(
+                kind(json.delete_group(name)),
+                kind(memory.delete_group(name)),
+                "{name:?}"
+            );
+            assert_eq!(
+                kind(json.delete_track(name)),
+                kind(memory.delete_track(name)),
+                "{name:?}"
+            );
+            let user = User {
+                uuid: 1,
+                name: "U".into(),
+                primary_group: name.to_owned(),
+                nodes: Vec::new(),
+            };
+            assert_eq!(
+                kind(json.save_user(&user)),
+                kind(memory.save_user(&user)),
+                "{name:?}"
+            );
+        }
+        assert_eq!(
+            json.export().expect("export"),
+            memory.export().expect("export")
+        );
+    }
+
+    #[test]
+    fn parity_with_json_storage_on_bundles() {
+        let dir = TempDir::new();
+        let json = JsonStorage::open(dir.path()).expect("open");
+        let memory = MemoryStorage::new();
+        let mut bundles = vec![sample_bundle()];
+        let mut b = sample_bundle();
+        b.format = 0;
+        bundles.push(b);
+        let mut b = sample_bundle();
+        b.groups.push(Group {
+            name: "Admin".into(),
+            nodes: Vec::new(),
+        });
+        bundles.push(b);
+        let mut b = sample_bundle();
+        b.groups.push(Group::new("admin"));
+        bundles.push(b);
+        let mut b = sample_bundle();
+        b.tracks[0].groups.push("nope".into());
+        bundles.push(b);
+        let mut b = sample_bundle();
+        b.groups[0].nodes.push(Node::parent("nope"));
+        bundles.push(b);
+        let mut b = sample_bundle();
+        b.users[0].primary_group = "gone".into();
+        bundles.push(b);
+        let mut b = sample_bundle();
+        b.users[0].primary_group = "Bad Name".into();
+        bundles.push(b);
+        let mut b = sample_bundle();
+        b.groups[1].name = "con".into();
+        bundles.push(b);
+        bundles.push(Bundle {
+            format: 1,
+            ..Bundle::default()
+        });
+        for bundle in &bundles {
+            let j = json.import(bundle);
+            let m = memory.import(bundle);
+            assert_eq!(
+                j.as_ref().map_err(std::mem::discriminant),
+                m.as_ref().map_err(std::mem::discriminant)
+            );
+            assert_eq!(
+                json.export().expect("export"),
+                memory.export().expect("export")
+            );
+            assert_eq!(
+                json.list_users().expect("list"),
+                memory.list_users().expect("list")
+            );
+        }
     }
 }
