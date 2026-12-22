@@ -54,6 +54,7 @@ impl Plugin for Perms {
             service,
             settings,
             web: std::sync::Mutex::new(None),
+            languages: std::sync::Mutex::default(),
         };
 
         lifecycle::register(load)?;

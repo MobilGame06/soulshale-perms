@@ -11,6 +11,8 @@ pub struct Perms {
     pub settings: Settings,
     /// The running web editor, if any.
     pub web: std::sync::Mutex<Option<crate::web::WebServer>>,
+    /// The client language of every online player, for command messages.
+    pub languages: std::sync::Mutex<crate::lang::Languages>,
 }
 
 /// Locks a mutex and keeps going if another thread panicked while holding it.
