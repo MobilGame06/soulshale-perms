@@ -1,0 +1,7 @@
+# Soulshale Perms: the defaults, written to plugins/soulshale-perms/config.toml on first start.
+
+[general]
+# The name of this server as a permission context (`server=<name>` on a node).
+server = "global"
+# The group every player is in without being a member.
+default_group = "default"

@@ -1,0 +1,10 @@
+id = "soulshale-perms"
+name = "SoulshalePerms"
+version = "0.1.0"
+api = "1.0"
+library = "soulshale_perms"
+threading = "concurrent"
+uses = ["files", "network"]
+description = "Permissions for Soulshale: groups, users, inheritance, temporary nodes, prefixes, commands, web editor and an API for other plugins"
+authors = ["MobilGame06"]
+website = "https://github.com/MobilGame06/soulshale-perms"
