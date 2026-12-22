@@ -1,6 +1,7 @@
 //! Integration with other plugins: the groups provider (prefix, suffix, meta, groups) and the
 //! placeholders `perms_prefix`, `perms_suffix`, `perms_group`, `perms_groups`,
-//! `perms_meta_<key>` and `perms_has_<node>`.
+//! `perms_meta_<key>` and `perms_has_<node>`, and the `luckperms` placeholder namespace
+//! (see [`crate::placeholders`]).
 
 use std::sync::Arc;
 
@@ -140,7 +141,14 @@ pub(crate) fn placeholder(
 }
 
 /// Registers the groups provider and the placeholders, and reports changes to listeners.
-pub fn register(_load: &mut Load<Perms>, service: Arc<PermsService>) -> Result<()> {
+///
+/// The `luckperms` namespace is registered only when `luckperms_placeholders` is true; when
+/// it is false nothing of it exists on the host, which is the disabled state.
+pub fn register(
+    _load: &mut Load<Perms>,
+    service: Arc<PermsService>,
+    luckperms_placeholders: bool,
+) -> Result<()> {
     register_groups(
         ServicePriority::Normal,
         Groups {
@@ -151,6 +159,20 @@ pub fn register(_load: &mut Load<Perms>, service: Arc<PermsService>) -> Result<(
     register_placeholders("perms", ServicePriority::Normal, move |player, params| {
         placeholder(&for_placeholders, player.map(uuid_to_u128), params)
     })?;
+    if luckperms_placeholders {
+        let for_luckperms = service.clone();
+        register_placeholders(
+            "luckperms",
+            ServicePriority::Normal,
+            move |player, params| {
+                crate::placeholders::luckperms_placeholder(
+                    &for_luckperms,
+                    player.map(uuid_to_u128),
+                    params,
+                )
+            },
+        )?;
+    }
     service.on_change(Box::new(|change| {
         let result = match change {
             Change::User(uuid) => groups_changed(Holder::Player(u128_to_uuid(*uuid))),

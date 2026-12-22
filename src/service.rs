@@ -1227,6 +1227,11 @@ impl PermsService {
 
     // --- internals ------------------------------------------------------------------------
 
+    /// The current time of the service clock, in Unix milliseconds.
+    pub fn now_ms(&self) -> i64 {
+        self.now()
+    }
+
     fn now(&self) -> i64 {
         (self.clock)()
     }

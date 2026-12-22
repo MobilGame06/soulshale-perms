@@ -21,6 +21,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Prefixes and suffixes with weights, rendered in the chat line.
 - Permission provider for every plugin and command a player runs, and a groups provider and
   placeholders (`perms` namespace) for other plugins.
+- LuckPerms-compatible placeholders (`%luckperms_...%`: prefix, suffix, meta, context, groups,
+  weights, permission checks, expiry times, tracks and prefix elements), switched by
+  `integration.luckperms_placeholders` (default true).
 - `/perms` (aliases `/sperms` and `/lp`) with help, search, check, verbose checks, reload, export, import,
   backup and editor commands, in English and German.
 - LuckPerms editor bridge: `/perms editor` uploads the groups, tracks, online players and the

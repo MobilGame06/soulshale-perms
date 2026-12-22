@@ -262,6 +262,12 @@ enabled = true
 luckperms_editor_url = "https://luckperms.net/editor/"
 # The host the data is uploaded to and downloaded from (bytebin).
 luckperms_bytebin_url = "https://usercontent.luckperms.net/"
+
+[integration]
+# Also answer `%luckperms_...%` placeholders, with the names of the LuckPerms placeholder
+# expansion, next to the `%perms_...%` ones. A placeholder host resolves both for whoever
+# asks. Read when the server starts.
+luckperms_placeholders = true
 ```
 
 `config.toml` is read when the server starts. `/perms reload` rereads groups and tracks from
@@ -393,6 +399,46 @@ Placeholders, namespace `perms` (the form is `%perms_<name>%`):
 | `%perms_groups%` | all groups of the player, comma separated |
 | `%perms_meta_<key>%` | a meta value, empty when none |
 | `%perms_has_<node>%` | `true` or `false` for the permission check of the player |
+
+Placeholders, namespace `luckperms` (the form is `%luckperms_<name>%`), registered when
+`integration.luckperms_placeholders` is true. They follow the names of the LuckPerms placeholder
+expansion, so text written for LuckPerms keeps working. All are about the player; for an offline
+player or a server-wide call they are unresolved. Names are case-insensitive.
+
+| Placeholder | Value |
+|---|---|
+| `prefix`, `suffix` | the prefix or suffix, `&` codes untranslated, empty when none |
+| `prefix_element_<e>`, `suffix_element_<e>` | one stacking element: `highest`, `lowest`, `highest_own`, `lowest_own`, `highest_inherited`, `lowest_inherited`, `highest_on_track_<t>`, `lowest_on_track_<t>`, `highest_not_on_track_<t>`, `lowest_not_on_track_<t>` |
+| `meta_<key>` | a meta value, empty when none |
+| `context_<key>` | `server`, `world` or `gamemode` of the player, empty when unset (the server name is always set) |
+| `primary_group_name` | the primary group |
+| `groups` | every group the player is in, direct and inherited, separated by `, ` |
+| `inherited_groups` | the groups the player is in only through other groups |
+| `highest_group_by_weight`, `lowest_group_by_weight` | the group of the player with the highest or lowest weight (ties: first name) |
+| `in_group_<g>` | `true` for a direct membership (the default group counts) |
+| `inherits_group_<g>` | `true` for a direct or inherited membership |
+| `has_permission_<node>` | `true` when the node is set to true on the player itself, no wildcards, no inheritance |
+| `inherits_permission_<node>` | `true` when the exact node is true on the player or on an inherited group, no wildcards |
+| `check_permission_<node>` | `true` when the permission check grants the node, wildcards included |
+| `expiry_time_<node>`, `inherited_expiry_time_<node>` | time left of a temporary node (own, or own and inherited), like `1d 2h`; empty when permanent or not set |
+| `group_expiry_time_<g>` | time left of a temporary membership of the group; empty when permanent or none |
+| `on_track_<t>` | `true` when the primary group is on the track |
+| `has_groups_on_track_<t>` | `true` when the player is in any group of the track |
+| `current_group_on_track_<t>`, `next_group_on_track_<t>`, `previous_group_on_track_<t>` | the highest group of the player on the track, and the group above or below it; empty when none |
+| `first_group_on_tracks_<a,b>`, `last_group_on_tracks_<a,b>` | the first (lowest) or last (highest) group of the player on a comma separated list of tracks, searched in or against the given order |
+| `group_prefix_<g>`, `group_suffix_<g>` | the prefix or suffix of a group, resolved through its parents; empty when none |
+
+The exact output rules of the LuckPerms resolver could not be verified, so these choices were made:
+booleans are `true` and `false`, and every missing value (no prefix, unset meta, unknown group or
+track, no expiry) is the empty string rather than an unresolved placeholder. Only a name that
+does not exist, an empty argument, a parameter over 256 bytes, an offline player and a
+server-wide call are unresolved. Prefixes and suffixes are cleaned like in chat. `world` and
+`gamemode` contexts are not applied to permissions yet (see Limitations), so those context keys are
+normally empty.
+
+Placeholders are resolved by the host's placeholder service. `soulshale-placeholders` is optional:
+this plugin never depends on it, and the host resolves `%perms_...%` and `%luckperms_...%` for
+whoever asks, with or without that plugin installed.
 
 ## Limitations
 

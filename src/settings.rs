@@ -81,4 +81,9 @@ impl Settings {
     pub fn chat_enabled(&self) -> bool {
         self.0.bool_or("chat.enabled", true)
     }
+
+    /// Whether the placeholders of the `luckperms` namespace are registered.
+    pub fn luckperms_placeholders(&self) -> bool {
+        self.0.bool_or("integration.luckperms_placeholders", true)
+    }
 }
