@@ -20,6 +20,14 @@ enabled = true
 # Show prefixes and suffixes in the chat line.
 enabled = true
 
+[display_name]
+# Show the prefix and suffix in the player's display name too: death messages, kick messages and
+# plugins that read the display name. Name tags and the tab list ignore it. Off by default.
+enabled = false
+# Placeholders: {prefix}, {name}, {suffix}. `&` codes and hex colours work like in the chat
+# line. A format without {name} is replaced by the default.
+format = "{prefix}{name}{suffix}"
+
 [editor]
 # `/perms editor` uploads the groups, tracks and the online players with their permissions
 # (and the known permission nodes of the server for the autocomplete) to the host named in

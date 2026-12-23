@@ -38,6 +38,7 @@ pub fn register(load: &mut Load<Perms, Concurrent>) -> Result<()> {
     })?;
     load.on::<event::PlayerLeave>().handle(|perms, _, e| {
         perms.service.player_left(uuid_to_u128(e.player()));
+        crate::displayname::left(uuid_to_u128(e.player()));
         Ok(())
     })?;
     Ok(())

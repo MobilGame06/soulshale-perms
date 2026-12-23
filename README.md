@@ -5,8 +5,9 @@ native Soulshale plugin written in Rust. Groups, users, inheritance, temporary p
 ranks, prefixes and suffixes, a `/perms` command tree (in game and on the console), a bridge to
 the hosted LuckPerms editor, and an API for other plugins.
 
-**Version 1.0.0**, built against Soulshale `0.1.0-beta.35` for Minecraft `26.4.1`. The plugin
-needs plugin API `1.0`.
+**Version 1.0.2**, built against Soulshale `0.1.0-beta.37` for Minecraft `26.4.1`. The plugin
+needs Soulshale `0.1.0-beta.37` or newer (plugin API `1.0`; the optional display name needs
+the players ABI 1.24 that beta.37 ships).
 
 ## Features
 
@@ -29,6 +30,8 @@ needs plugin API `1.0`.
 - **Prefixes, suffixes and meta.** Each prefix or suffix has a weight; the highest weight wins
   (no stacking). Key-value meta is available to other plugins and placeholders.
 - **Chat.** Players with a prefix or suffix get it around their name in the chat line.
+- **Display name (optional).** With `display_name.enabled` the prefix and suffix are also part of
+  the player's display name (death messages, kick messages, plugins that read it).
 - **LuckPerms editor.** `/perms editor` uploads the permission data to the hosted LuckPerms
   editor and prints its link. `/perms applyedits <code>` brings the saved changes back. See
   [The LuckPerms editor](#the-luckperms-editor).
@@ -296,6 +299,14 @@ enabled = true
 # Show prefixes and suffixes in the chat line.
 enabled = true
 
+[display_name]
+# Show the prefix and suffix in the player's display name too: death messages, kick messages and
+# plugins that read the display name. Name tags and the tab list ignore it. Off by default.
+enabled = false
+# Placeholders: {prefix}, {name}, {suffix}. `&` codes and hex colours work like in the chat
+# line. A format without {name} is replaced by the default.
+format = "{prefix}{name}{suffix}"
+
 [security]
 # false (default): anyone who may run a /perms command can grant any node, including `*`.
 # true: a PLAYER may only grant, change or remove a permission node (wildcards included) that
@@ -482,8 +493,22 @@ that optional plugin.
   in listings and accepted by every command, but a player's context only contains the server
   name. Nodes with a world or game mode context do not apply yet. Only `server=` is applied.
 - **Name tags and tab list do not show prefixes.** The host's own name tags and tab list ignore
-  the groups provider. Prefixes and suffixes show only in the chat line, when `chat.enabled` is
-  true. Other plugins can read them through the groups provider and the placeholders.
+  the groups provider and the display name. By default prefixes and suffixes show only in the
+  chat line, when `chat.enabled` is true. With `display_name.enabled = true` they are also in
+  the player's display name, which the server shows in death messages and kick messages and
+  which plugins that read it (for example `%player_displayname%`) show; name tags and the tab
+  list still ignore it (use a tab list plugin such as soulshale-simpletablist for the tab
+  list). Other plugins can read prefixes and suffixes through the groups provider and the
+  placeholders.
+- **The display name follows changes about one tick later.** It is updated after a change of
+  the groups, prefix, suffix, parents, weight or meta of an online player, and after join,
+  `/perms reload`, import and editor changes. It is reset to the plain name when the player has
+  neither a prefix nor a suffix. The config is read when the plugin loads: after changing
+  `display_name.enabled` or `display_name.format`, restart the server (or reload the plugin
+  with `soulshale plugin reload` on a development server); names this plugin set are taken
+  back on the next change of the player. A display name set by another plugin is only replaced
+  while this plugin has a prefix or suffix to show, and is not restored. Stopping the plugin
+  does not reset the names; they return to normal when the player leaves.
 - **Expired entries can apply until the next sweep.** The default sweep runs every 10 seconds.
 - **The user index trusts this plugin to be the only writer.** A user file edited by hand, or
   by another server instance on the same folder, is not noticed until `/perms reload` (which

@@ -11,6 +11,7 @@
 
 mod chat;
 mod commands;
+mod displayname;
 pub mod error;
 mod integration;
 mod lang;
@@ -72,6 +73,7 @@ impl ConcurrentPlugin for Perms {
         }
         integration::register(load, perms.service.clone())?;
         chat::register(load, perms.service.clone())?;
+        displayname::register(settings, perms.service.clone());
         lang::register(load)?;
         commands::register(load)?;
         Ok(perms)
