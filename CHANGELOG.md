@@ -14,6 +14,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   messages, plugins that read it). It follows every change that affects an online player and is
   reset to the plain name when the feature is disabled or the prefix and suffix are gone.
 
+### Fixed
+
+- Display name: a burst of changes (a group edit with many players online, loops of parent
+  changes) now schedules one update per player instead of one per change; no update is
+  scheduled at all while the feature is off and no name is set. A pending update is dropped when
+  the player leaves, so a rejoin is never blocked. Control characters in the format are removed
+  and `\u00a7` is read as `&`.
+
 ### Changed
 
 - Built against Soulshale `0.1.0-beta.37` (was beta.35); needs beta.37 or newer.

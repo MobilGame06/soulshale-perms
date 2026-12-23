@@ -12,7 +12,7 @@
 //! only schedules a task on the player's own owner. That task reads the current view and the
 //! current config, so several quick changes end in the right state.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use soulshale_plugin::prelude::*;
@@ -22,7 +22,7 @@ use crate::lifecycle::players_to_refresh;
 use crate::service::PermsService;
 use crate::settings::Settings;
 use crate::state::{lock, u128_to_uuid};
-use crate::text::visible_decoration;
+use crate::text::{clean_decoration, visible_decoration};
 
 /// The format used when the configured one is empty or has no `{name}`.
 pub const DEFAULT_FORMAT: &str = "{prefix}{name}{suffix}";
@@ -33,10 +33,14 @@ const MAX_FORMAT_CHARS: usize = 128;
 /// Ticks between a change and the call that applies it.
 const DELAY_TICKS: u64 = 1;
 
-/// The format to use: trimmed to [`MAX_FORMAT_CHARS`], the default when it is blank or does
-/// not contain `{name}` (the player's name must stay readable).
+/// The format to use: cleaned like a prefix (control characters removed, `\u{a7}` read as `&`),
+/// cut to [`MAX_FORMAT_CHARS`], the default when it is blank or does not contain `{name}` (the
+/// player's name must stay readable).
 pub(crate) fn effective_format(configured: &str) -> String {
-    let cut: String = configured.chars().take(MAX_FORMAT_CHARS).collect();
+    let cut: String = clean_decoration(configured)
+        .chars()
+        .take(MAX_FORMAT_CHARS)
+        .collect();
     if cut.trim().is_empty() || !cut.contains("{name}") {
         DEFAULT_FORMAT.to_owned()
     } else {
@@ -171,13 +175,37 @@ impl Applied {
         lock(&self.0).remove(&player);
     }
 
+    /// Whether no name is recorded (nothing to take back).
+    pub(crate) fn is_empty(&self) -> bool {
+        lock(&self.0).is_empty()
+    }
+
     #[cfg(test)]
     pub(crate) fn get(&self, player: u128) -> Option<String> {
         lock(&self.0).get(&player).cloned()
     }
 }
 
+/// The players with a refresh task that has not run yet, so a burst of changes (a group edit
+/// with 1000 players online, a loop of parent changes) schedules one task per player instead
+/// of one per change. The task reads the latest state when it runs, so nothing is lost.
+#[derive(Default)]
+pub(crate) struct Pending(Mutex<HashSet<u128>>);
+
+impl Pending {
+    /// Marks the player; `true` when a task has to be scheduled (none is waiting).
+    pub(crate) fn claim(&self, player: u128) -> bool {
+        lock(&self.0).insert(player)
+    }
+
+    /// The task of the player runs now (or could not be scheduled, or the player left).
+    pub(crate) fn release(&self, player: u128) {
+        lock(&self.0).remove(&player);
+    }
+}
+
 static APPLIED: LazyLock<Applied> = LazyLock::new(Applied::default);
+static PENDING: LazyLock<Pending> = LazyLock::new(Pending::default);
 
 /// Re-reads the player's view and the config and applies the result. Must run on the owner of
 /// the player.
@@ -200,16 +228,22 @@ pub(crate) fn refresh(
 }
 
 /// Schedules the refresh of one player on its own owner.
+/// A task that is already waiting for the player covers this change too.
 fn schedule(service: Arc<PermsService>, settings: Settings, player: u128) {
+    if !PENDING.claim(player) {
+        return;
+    }
     let scheduled = scheduler::run_on(
         Owner::of_entity(u128_to_uuid(player)),
         DELAY_TICKS,
         move |_| {
+            PENDING.release(player);
             refresh(&service, &settings, &APPLIED, &HostSink, player);
             Ok(())
         },
     );
     if let Err(error) = scheduled {
+        PENDING.release(player);
         soulshale_plugin::debug!("could not schedule a display name update: {error}");
     }
 }
@@ -217,6 +251,8 @@ fn schedule(service: Arc<PermsService>, settings: Settings, player: u128) {
 /// A player left.
 pub fn left(player: u128) {
     APPLIED.forget(player);
+    // The task of a player that left may never run: do not block the next join.
+    PENDING.release(player);
 }
 
 /// Wires the feature: refreshes the affected online players after every change of the model
@@ -226,6 +262,10 @@ pub fn register(settings: Settings, service: Arc<PermsService>) {
     // loaded still works on the new service.
     let for_listener = service.clone();
     service.on_change(Box::new(move |change| {
+        // Off and nothing to take back: no task at all for every permission change.
+        if !settings.display_name_enabled() && APPLIED.is_empty() {
+            return;
+        }
         for player in players_to_refresh(change, &for_listener.online_uuids()) {
             schedule(for_listener.clone(), settings, player);
         }
@@ -336,6 +376,34 @@ mod tests {
     fn a_long_format_is_cut() {
         let format = format!("{{name}}{}", "y".repeat(500));
         assert_eq!(effective_format(&format).chars().count(), MAX_FORMAT_CHARS);
+    }
+
+    #[test]
+    fn section_signs_and_control_characters_in_the_format_are_cleaned() {
+        assert_eq!(effective_format("\u{a7}c{name}\n"), "&c{name}");
+        assert_eq!(effective_format("\n\0"), DEFAULT_FORMAT);
+    }
+
+    #[test]
+    fn a_burst_of_changes_claims_one_task_per_player() {
+        let pending = Pending::default();
+        assert!(pending.claim(1));
+        assert!(!pending.claim(1));
+        assert!(pending.claim(2));
+        pending.release(1);
+        assert!(pending.claim(1));
+        // Releasing a player that has nothing waiting is harmless.
+        pending.release(9);
+    }
+
+    #[test]
+    fn nothing_is_recorded_until_a_name_is_set() {
+        let (applied, sink) = (Applied::default(), Mock::default());
+        assert!(applied.is_empty());
+        applied.sync(1, Some("a"), &sink);
+        assert!(!applied.is_empty());
+        applied.sync(1, None, &sink);
+        assert!(applied.is_empty());
     }
 
     #[test]
