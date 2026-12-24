@@ -88,4 +88,16 @@ impl Settings {
     pub fn chat_enabled(&self) -> bool {
         self.0.bool_or("chat.enabled", true)
     }
+
+    /// Whether the display name carries the prefix and suffix. Off unless a boolean `true`.
+    pub fn display_name_enabled(&self) -> bool {
+        self.0.bool_or("display_name.enabled", false)
+    }
+
+    /// The format of the display name (`{prefix}`, `{name}`, `{suffix}`); see
+    /// [`crate::displayname::effective_format`] for what is done with an unusable value.
+    pub fn display_name_format(&self) -> String {
+        self.0
+            .string_or("display_name.format", crate::displayname::DEFAULT_FORMAT)
+    }
 }

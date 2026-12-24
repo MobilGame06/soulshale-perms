@@ -4,6 +4,30 @@ All notable changes to this project are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.0.2] - unreleased
+
+### Added
+
+- Optional display name (`[display_name]`, `enabled = false` by default, `format =
+  "{prefix}{name}{suffix}"`): the prefix and suffix, cleaned and coloured like in the chat line,
+  are set as the player's display name with `Player::set_display_name` (death messages, kick
+  messages, plugins that read it). It follows every change that affects an online player and is
+  reset to the plain name when the feature is disabled or the prefix and suffix are gone.
+
+### Fixed
+
+- Display name: a burst of changes (a group edit with many players online, loops of parent
+  changes) now schedules one update per player instead of one per change; no update is
+  scheduled at all while the feature is off and no name is set. A pending update is dropped when
+  the player leaves, so a rejoin is never blocked. Control characters in the format are removed
+  and `\u00a7` is read as `&`.
+
+### Changed
+
+- Plugin-list metadata: `soulshale-plugin.toml` and the icon `assets/icon.png`.
+- Built against Soulshale `0.1.0-beta.38` (was beta.35); needs beta.38 or newer.
+- README: version line, display name and the Limitations about name tags and the tab list.
+
 ## [1.0.1] - 2026-12-22
 
 ### Added

@@ -258,17 +258,17 @@ checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
 name = "soulshale-abi"
-version = "0.1.0-beta.35"
-source = "git+https://github.com/hthoene/soulshale?tag=v0.1.0-beta.35%2Bmc26.4.1#aacfa7387aff68ea898e3b6a072ccfb309949f11"
+version = "0.1.0-beta.38"
+source = "git+https://github.com/hthoene/soulshale?tag=v0.1.0-beta.38%2Bmc26.4.1#beb3244aa52dd3327652e36f01e496785382f870"
 
 [[package]]
 name = "soulshale-keys"
 version = "1.0.0"
-source = "git+https://github.com/hthoene/soulshale?tag=v0.1.0-beta.35%2Bmc26.4.1#aacfa7387aff68ea898e3b6a072ccfb309949f11"
+source = "git+https://github.com/hthoene/soulshale?tag=v0.1.0-beta.38%2Bmc26.4.1#beb3244aa52dd3327652e36f01e496785382f870"
 
 [[package]]
 name = "soulshale-perms"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "flate2",
  "rustls",
@@ -281,7 +281,7 @@ dependencies = [
 [[package]]
 name = "soulshale-plugin"
 version = "1.0.1"
-source = "git+https://github.com/hthoene/soulshale?tag=v0.1.0-beta.35%2Bmc26.4.1#aacfa7387aff68ea898e3b6a072ccfb309949f11"
+source = "git+https://github.com/hthoene/soulshale?tag=v0.1.0-beta.38%2Bmc26.4.1#beb3244aa52dd3327652e36f01e496785382f870"
 dependencies = [
  "soulshale-abi",
  "soulshale-keys",

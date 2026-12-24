@@ -146,6 +146,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           cd dist
-          notes="Built against Soulshale 0.1.0-beta.35 (Minecraft 26.4.1, plugin API 1.0). Put the \`.soul\` file in \`plugins/\`, start the server once and open \`plugins/soulshale-perms/config.toml\` if you want to change the defaults, then run \`/perms editor\` to open the LuckPerms editor. The package holds the plugin for Linux (x86_64, aarch64), Windows (x86_64) and macOS (aarch64, x86_64). Verify it with \`SHA256SUMS\`."
+          notes="Built against Soulshale 0.1.0-beta.38, needs beta.38 or newer (Minecraft 26.4.1, plugin API 1.0). Put the \`.soul\` file in \`plugins/\`, start the server once and open \`plugins/soulshale-perms/config.toml\` if you want to change the defaults, then run \`/perms editor\` to open the LuckPerms editor. The package holds the plugin for Linux (x86_64, aarch64), Windows (x86_64) and macOS (aarch64, x86_64). Verify it with \`SHA256SUMS\`."
           gh release create "$GITHUB_REF_NAME" --title "soulshale-perms $GITHUB_REF_NAME" \
             --notes "$notes" *.soul SHA256SUMS

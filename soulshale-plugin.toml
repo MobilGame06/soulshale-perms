@@ -1,0 +1,8 @@
+#:schema https://soulshale.org/schemas/soulshale-plugin-1.json
+format = 1
+name = "SoulshalePerms"
+description = "Permissions for Soulshale: groups, users, inheritance, temporary nodes, prefixes and a LuckPerms editor bridge."
+authors = ["MobilGame06"]
+image = "assets/icon.png"
+category = "administration"
+website = "https://github.com/MobilGame06/soulshale-perms"
