@@ -24,7 +24,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- Built against Soulshale `0.1.0-beta.37` (was beta.35); needs beta.37 or newer.
+- Plugin-list metadata: `soulshale-plugin.toml` and the icon `assets/icon.png`.
+- Built against Soulshale `0.1.0-beta.38` (was beta.35); needs beta.38 or newer.
 - README: version line, display name and the Limitations about name tags and the tab list.
 
 ## [1.0.1] - 2026-12-22

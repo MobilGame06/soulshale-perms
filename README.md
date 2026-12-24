@@ -5,9 +5,9 @@ native Soulshale plugin written in Rust. Groups, users, inheritance, temporary p
 ranks, prefixes and suffixes, a `/perms` command tree (in game and on the console), a bridge to
 the hosted LuckPerms editor, and an API for other plugins.
 
-**Version 1.0.2**, built against Soulshale `0.1.0-beta.37` for Minecraft `26.4.1`. The plugin
-needs Soulshale `0.1.0-beta.37` or newer (plugin API `1.0`; the optional display name needs
-the players ABI 1.24 that beta.37 ships).
+**Version 1.0.2**, built against Soulshale `0.1.0-beta.38` for Minecraft `26.4.1`. The plugin
+needs Soulshale `0.1.0-beta.38` or newer (plugin API `1.0`; the optional display name needs
+the players ABI 1.24, which beta.38 ships).
 
 ## Features
 
@@ -554,6 +554,9 @@ cargo fmt --check
 
 Copy `plugin.toml` and the library into `plugins/soulshale-perms/` of a test server, or pack them
 as the release workflow does.
+
+The plugin-list entry (name, description, category, icon) is in `soulshale-plugin.toml`; the
+icon is `assets/icon.png`.
 
 ## Release
 
